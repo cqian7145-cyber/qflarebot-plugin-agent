@@ -12,6 +12,8 @@ let toolsBusy = false
 const LEVEL_LABEL = { 0: '禁用', 1: '只读', 2: '写工作区', 3: '有副作用', 4: '群管理', 5: '需确认' }
 
 function renderTools() {
+  // 独立面板不应受工具列表搜索词或空列表分支影响。
+  renderDeliveryPanel()
   const all = state.tools?.list ?? []
   const disabled = new Set(state.tools?.disabled ?? [])
   const keyword = ($('toolSearch').value ?? '').trim().toLowerCase()
@@ -131,7 +133,6 @@ function renderTools() {
     row.appendChild(sw)
     box.appendChild(row)
   }
-  renderDeliveryPanel()
   notifyResize()
 }
 
