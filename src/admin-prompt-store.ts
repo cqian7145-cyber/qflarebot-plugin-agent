@@ -39,19 +39,19 @@ export async function createSystemPromptVersion(
     throw new Error(`系统提示词超过 ${MAX_SYSTEM_PROMPT_CHARS} 字符上限`)
   }
 
-  const latest = await db.first<{ version: number }>(
-    `SELECT MAX(version) AS version FROM {admin_prompt_versions}`,
-  )
-  const version = (latest?.version ?? 0) + 1
   const createdAt = Date.now()
+  // 在单条 INSERT ... SELECT 中分配版本号，避免并发管理员请求先读 MAX 再撞主键。
   await db.run(
     `INSERT INTO {admin_prompt_versions} (version, content, created_by, created_at)
-     VALUES (?, ?, ?, ?)`,
-    version,
+     SELECT COALESCE(MAX(version), 0) + 1, ?, ?, ? FROM {admin_prompt_versions}`,
     normalized,
     actorId,
     createdAt,
   )
+  const latest = await db.first<{ version: number }>(
+    `SELECT MAX(version) AS version FROM {admin_prompt_versions}`,
+  )
+  const version = latest?.version ?? 1
   await db.run(
     `INSERT INTO {admin_prompt_state} (key, active_version, updated_at)
      VALUES ('system_prompt', ?, ?)
