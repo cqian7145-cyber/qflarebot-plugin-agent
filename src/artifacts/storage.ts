@@ -17,6 +17,13 @@ import { DEFAULT_MAX_ARTIFACT_BYTES, TEMP_ARTIFACT_RETENTION_MS } from './securi
 /** 未绑定 R2 时允许内联写入 D1 的单文件上限（1.5 MB 原始字节） */
 const INLINE_BLOB_LIMIT_BYTES = 1_536 * 1024
 
+export class ArtifactImmutableKeyConflictError extends Error {
+  constructor(key: string) {
+    super(`Artifact storage key is immutable and already reserved for different content: ${key}`)
+    this.name = 'ArtifactImmutableKeyConflictError'
+  }
+}
+
 export interface StoredBinaryInfo {
   r2Key: string
   byteSize: number
@@ -64,8 +71,20 @@ export class ArtifactStorage {
     }
 
     const checksum = await computeSha256Hex(input.bytes)
+    await this.reserveImmutableKey({ r2Key: input.r2Key, checksum, byteSize: input.bytes.byteLength, contentType: input.contentType })
 
     if (this.r2) {
+      const existing = await this.r2.head(input.r2Key)
+      if (existing) {
+        const existingBuffer = await this.r2.get(input.r2Key)
+        if (!existingBuffer) throw new Error(`R2 object exists but cannot be read for immutable verification: ${input.r2Key}`)
+        const existingBytes = new Uint8Array(existingBuffer)
+        const existingChecksum = await computeSha256Hex(existingBytes)
+        if (existingChecksum !== checksum || existingBytes.byteLength !== input.bytes.byteLength) {
+          throw new ArtifactImmutableKeyConflictError(input.r2Key)
+        }
+        return { r2Key: input.r2Key, byteSize: existingBytes.byteLength, checksum: existingChecksum, backend: 'r2' }
+      }
       await this.r2.put(input.r2Key, input.bytes, {
         contentType: input.contentType,
         metadata: {
@@ -91,19 +110,21 @@ export class ArtifactStorage {
     }
 
     const encoded = uint8ToBase64(input.bytes)
+    const existing = await this.db.first<{ data_base64: string; content_type: string; byte_size: number }>(
+      'SELECT data_base64,content_type,byte_size FROM {artifact_inline_blobs} WHERE r2_key=?', input.r2Key,
+    )
+    if (existing) {
+      const existingBytes = base64ToUint8(existing.data_base64)
+      const existingChecksum = await computeSha256Hex(existingBytes)
+      if (existingChecksum !== checksum || existing.content_type !== input.contentType || existing.byte_size !== input.bytes.byteLength) {
+        throw new ArtifactImmutableKeyConflictError(input.r2Key)
+      }
+      return { r2Key: input.r2Key, byteSize: existing.byte_size, checksum: existingChecksum, backend: 'd1-inline' }
+    }
     await this.db.run(
       `INSERT INTO {artifact_inline_blobs} (r2_key, data_base64, content_type, byte_size, created_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(r2_key) DO UPDATE SET
-         data_base64 = excluded.data_base64,
-         content_type = excluded.content_type,
-         byte_size = excluded.byte_size,
-         created_at = excluded.created_at`,
-      input.r2Key,
-      encoded,
-      input.contentType,
-      input.bytes.byteLength,
-      Date.now(),
+       VALUES (?, ?, ?, ?, ?) ON CONFLICT(r2_key) DO NOTHING`,
+      input.r2Key, encoded, input.contentType, input.bytes.byteLength, Date.now(),
     )
     return {
       r2Key: input.r2Key,
