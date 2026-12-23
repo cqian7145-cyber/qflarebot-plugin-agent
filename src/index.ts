@@ -668,6 +668,31 @@ export default definePlugin<AgentConfig>({
                       case 'xlsx': outcome = await engine.service.create(actor, { format: 'xlsx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').XlsxCreateSpec }); break
                     }
                     ctx.logger.info('Artifact Job 文件生成成功', { jobId: job.id, artifactId: outcome.artifact.id, filename: outcome.artifact.filename })
+                    if (payload.deliver) {
+                      const deliveryActor = { ...actor, runId: job.id }
+                      const delivered = await engine.delivery.deliver({
+                        actor: deliveryActor,
+                        artifactId: outcome.artifact.id,
+                        version: outcome.version.version,
+                        ...(payload.caption ? { caption: payload.caption } : {}),
+                        sendMedia: async (media) => {
+                          const sent = await ctx.api.sendMessage(
+                            { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
+                            { media: { type: 'file', ...(media.base64 ? { base64: media.base64 } : {}), ...(media.filename ? { filename: media.filename } : {}) } },
+                          )
+                          return sent.ok
+                        },
+                        sendText: async (message) => {
+                          const sent = await ctx.api.sendMessage(
+                            { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
+                            message,
+                          )
+                          return sent.ok
+                        },
+                      })
+                      if (!delivered.ok) throw new Error(delivered.errorMessage ?? '文件已生成，但 QQ 交付失败')
+                      ctx.logger.info('Artifact Job QQ 文件交付成功', { jobId: job.id, artifactId: outcome.artifact.id, skippedDuplicate: delivered.skippedDuplicate ?? false })
+                    }
                     return { artifactId: outcome.artifact.id, filename: outcome.artifact.filename }
                   },
                 },
