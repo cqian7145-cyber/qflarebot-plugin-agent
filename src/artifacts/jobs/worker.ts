@@ -1,6 +1,6 @@
 import type { PluginDB } from '@qqbot/sdk'
-import type { ArtifactJobPayload, ArtifactJobRecord, ArtifactJobStatus } from './state.js'
-import { ensureArtifactJobSchema, incrementArtifactJobAttempt, updateArtifactJob } from './store.js'
+import type { ArtifactJobPayload, ArtifactJobRecord } from './state.js'
+import { ensureArtifactJobSchema, updateArtifactJob } from './store.js'
 
 export interface ArtifactJobProcessor { process(job:ArtifactJobRecord,payload:ArtifactJobPayload):Promise<{artifactId:string;filename:string}> }
 export interface ArtifactJobWorkerOptions { db:PluginDB; processor:ArtifactJobProcessor; workerId:string; leaseMs?:number; now?:()=>number }
