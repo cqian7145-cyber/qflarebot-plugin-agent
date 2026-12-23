@@ -25,6 +25,8 @@ import type { MessageAttachment } from '../types.js'
 import { base64ToUint8 } from './binary.js'
 import { DEFAULT_MAX_ARTIFACT_BYTES } from './security.js'
 import type { ArtifactDelivery } from './delivery.js'
+import type { PluginDB } from '@qqbot/sdk'
+import { enqueueArtifactJob } from './jobs/queue.js'
 import type { ArtifactService } from './service.js'
 import {
   ARTIFACT_FORMATS,
@@ -93,6 +95,7 @@ const DELIVERY_CONFIG_FIELDS: ToolConfigField[] = [
 ]
 
 export interface CreateArtifactToolsOptions {
+  db?: PluginDB
   getService: () => Promise<ArtifactService> | ArtifactService
   getDelivery?: () => Promise<ArtifactDelivery> | ArtifactDelivery
   botAdmins?: readonly string[]
@@ -190,8 +193,30 @@ export function createArtifactTools(options: CreateArtifactToolsOptions): Regist
           const deliver = raw['deliver'] !== false
           const caption = typeof raw['caption'] === 'string' ? raw['caption'].trim() : undefined
 
-          const service = await options.getService()
           const actor = toArtifactActor(context, options.botAdmins)
+          if (options.db) {
+            const queued = await enqueueArtifactJob(options.db, {
+              format: formatRaw,
+              ...(filename ? { filename } : {}),
+              spec,
+              deliver,
+              ...(caption ? { caption } : {}),
+              actor,
+            })
+            context.logger.info('artifact.create 已加入异步任务队列', { jobId: queued.jobId, format: formatRaw })
+            return {
+              status: 'success',
+              output: {
+                jobId: queued.jobId,
+                status: queued.status,
+                format: formatRaw,
+                filename: filename ?? null,
+                message: '文件生成任务已排队，后台完成后将发送结果。',
+                queued: true,
+              },
+            }
+          }
+          const service = await options.getService()
           const outcome = await service.create(actor, {
             format: formatRaw,
             ...(filename ? { filename } : {}),
