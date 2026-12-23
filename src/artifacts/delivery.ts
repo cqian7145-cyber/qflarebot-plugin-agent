@@ -653,7 +653,7 @@ export class ArtifactDelivery {
     shareId: string,
   ): Promise<void> {
     await this.service.metadataStore
-      .updateArtifact(artifact.id, {
+      .updateArtifact(artifact.id, artifact.userId, {
         metadata: {
           ...artifact.metadata,
           deliveryFileId,
