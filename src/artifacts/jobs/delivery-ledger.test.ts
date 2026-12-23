@@ -49,6 +49,12 @@ describe('artifact delivery ledger', () => {
     expect(call.slice(1)).toEqual([300_000, 300_000, 180_000, 25])
   })
 
+  it('excludes jobs whose delivery retry budget is exhausted', async () => {
+    const db = { all: vi.fn().mockResolvedValue([]) } as unknown as PluginDB & { all: ReturnType<typeof vi.fn> }
+    await listDueArtifactDeliveries(db, 900, 5)
+    expect(db.all.mock.calls[0]![0]).toContain('delivery_attempt<delivery_max_attempts')
+  })
+
   it('lists only due generated jobs awaiting delivery', async () => {
     const db = { all: vi.fn().mockResolvedValue([]) } as unknown as PluginDB & { all: ReturnType<typeof vi.fn> }
     await expect(listDueArtifactDeliveries(db, 900, 5)).resolves.toEqual([])
