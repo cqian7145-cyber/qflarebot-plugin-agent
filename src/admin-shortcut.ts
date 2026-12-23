@@ -12,7 +12,7 @@ import type { AgentConfig } from './config/index.js'
 import { createMemoryEngineFromContext } from './memory/engine.js'
 import { activateSystemPromptVersion, createSystemPromptVersion, getActiveSystemPrompt, listSystemPromptVersions } from './admin-prompt-store.js'
 import { isVerifiedOwner } from './owner-authority.js'
-import { claimSystemPromptProposal, getSystemPromptProposal, markSystemPromptProposalApplied, releaseSystemPromptProposal } from './admin-prompt-tools.js'
+import { claimSystemPromptProposal, getSystemPromptProposal, listSystemPromptProposals, markSystemPromptProposalApplied, releaseSystemPromptProposal } from './admin-prompt-tools.js'
 import type { MemoryActor, MemoryCreateInput } from './memory/types.js'
 import { listAllSchedules } from './store/d1.js'
 import { getToolSettings } from './store/d1.js'
@@ -54,6 +54,7 @@ function helpText(): string {
     '/admin prompt set <完整内容>       提议替换系统提示词',
     '/admin prompt set <完整内容> --confirm 应用新版本',
     '/admin prompt history              查看历史版本',
+    '/admin prompt proposals            查看待确认的提示词提案',
     '/admin prompt apply <提案ID> --confirm 应用小满提出的提示词提案',
     '/admin prompt rollback <版本> --confirm 回滚版本',
     '',
@@ -292,6 +293,15 @@ async function handleSystemPrompt(
       return `当前使用插件配置中的基础系统提示词（尚无 D1 覆盖版本）。\n\n${ctx.config.system_prompt}`
     }
     return `当前生效系统提示词：v${active.version}\n创建者：${active.created_by}\n更新时间：${new Date(active.created_at).toISOString()}\n\n${active.content}`
+  }
+
+  if (action === 'proposals') {
+    const proposals = await listSystemPromptProposals(ctx.db, 10)
+    if (!proposals.length) return '当前没有待确认的系统提示词提案。'
+    return [
+      '待确认的系统提示词提案：',
+      ...proposals.map((item) => `[${item.id}] ${item.reason || '未填写原因'} | ${item.content.length} 字符 | ${new Date(item.created_at).toISOString()}`),
+    ].join('\\n')
   }
 
   if (action === 'history') {
