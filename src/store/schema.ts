@@ -174,7 +174,8 @@ export const SCHEMA_STATEMENTS = [
      version INTEGER PRIMARY KEY,
      content TEXT NOT NULL,
      created_by TEXT NOT NULL,
-     created_at INTEGER NOT NULL
+     created_at INTEGER NOT NULL,
+     proposal_id TEXT UNIQUE
    ) WITHOUT ROWID`,
 
   `CREATE TABLE IF NOT EXISTS {admin_prompt_state} (
