@@ -2,7 +2,7 @@ import type { PluginDB } from '@qqbot/sdk'
 import type { ArtifactJobPayload, ArtifactJobRecord } from './state.js'
 import { ensureArtifactJobSchema, updateArtifactJob } from './store.js'
 
-export interface ArtifactJobProcessor { process(job:ArtifactJobRecord,payload:ArtifactJobPayload):Promise<{artifactId:string;filename:string}> }
+export interface ArtifactJobProcessor { process(job:ArtifactJobRecord,payload:ArtifactJobPayload):Promise<{artifactId:string;filename:string;deliveryStatus?:'pending'|'delivered'|'failed'|'not_requested';deliveryError?:string}> }
 export interface ArtifactJobWorkerOptions { db:PluginDB; processor:ArtifactJobProcessor; workerId:string; leaseMs?:number; now?:()=>number }
 /** Claim one due job using a single conditional UPDATE, safe across concurrent cron invocations. */
 export async function claimArtifactJob(db:PluginDB,workerId:string,leaseMs=90_000,now=Date.now()):Promise<ArtifactJobRecord|null>{
@@ -20,7 +20,7 @@ export async function runOneArtifactJob(options:ArtifactJobWorkerOptions):Promis
  try{payload=JSON.parse(job.payload_json) as ArtifactJobPayload}catch(error){await updateArtifactJob(options.db,job.id,{status:'failed',stage:'failed',errorMessage:'任务载荷损坏',leaseOwner:null,leaseExpiresAt:null,completedAt:now},now);return true}
  try{
   const result=await options.processor.process(job,payload)
-  await updateArtifactJob(options.db,job.id,{status:'completed',stage:'completed',progress:100,artifactId:result.artifactId,filename:result.filename,leaseOwner:null,leaseExpiresAt:null,completedAt:Date.now()},Date.now())
+  await updateArtifactJob(options.db,job.id,{status:'completed',stage:'completed',progress:100,artifactId:result.artifactId,filename:result.filename,deliveryStatus:result.deliveryStatus ?? 'pending',deliveryError:result.deliveryError ?? null,deliveredAt:result.deliveryStatus === 'delivered' ? Date.now() : null,leaseOwner:null,leaseExpiresAt:null,completedAt:Date.now()},Date.now())
  }catch(error){
   const message=error instanceof Error?error.message:String(error); const retry=job.attempt<job.max_attempts
   const backoff=Math.min(15*60_000,30_000*Math.pow(2,Math.max(0,job.attempt-1)))
