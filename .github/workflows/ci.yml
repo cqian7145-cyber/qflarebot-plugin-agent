@@ -68,6 +68,11 @@ jobs:
 
       - run: npm run typecheck
 
+      # 单元测试会直接导入独立 Delivery Engine 的 Worker 入口；为其安装真实 workspace 依赖。
+      - name: 安装 Delivery Engine 测试依赖
+        working-directory: QFlareBot
+        run: pnpm install --frozen-lockfile --filter '@xiaoman/delivery-engine...'
+
       # 真实执行 qqbot-plugin build，并将 dist/manifest.json 同步生成到仓库根 manifest.json。
       - name: 构建插件并生成 Manifest
         run: npm run sync
@@ -83,13 +88,13 @@ jobs:
           fi
 
       - name: 上传构建产物
-        if: always() && hashFiles('dist/**') != ''
+        if: always() && hashFiles('plugin/dist/**') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: agent-${{ github.sha }}-build
           path: |
-            dist/
-            manifest.json
+            plugin/dist/
+            plugin/manifest.json
           if-no-files-found: warn
           retention-days: 7
 
