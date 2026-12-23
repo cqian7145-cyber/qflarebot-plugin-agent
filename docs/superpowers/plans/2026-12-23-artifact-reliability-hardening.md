@@ -4,7 +4,7 @@
 
 **Goal:** Make asynchronous artifact generation, persistence, delivery, and packaging safe under retries and concurrent Cloudflare Workers, with verifiable format-level recovery and a reproducible plugin build.
 
-**Architecture:** Treat the persisted async job as the idempotency authority. Derive a stable identity from the host tool invocation (`runId`, `stepId`, `toolCallId`), persist a canonical payload digest, and use conditional state transitions to prevent duplicate generation. Use a dedicated opt-in remote D1 smoke workflow for true Cloudflare D1 contention; keep local SQLite tests explicitly labeled as local behavior tests. Use R2 conditional create semantics and immutable versioned keys, then test failure/recovery at each format boundary. Preserve the existing source-derived manifest check and `npm run sync` build path rather than creating a second source of truth.
+**Architecture:** Treat the persisted async job as the idempotency authority. Derive a stable identity from the host tool invocation (`runId`, `stepId`, `toolCallId`), persist a canonical payload digest, and use conditional state transitions to prevent duplicate generation. Use a dedicated opt-in remote D1 smoke workflow for true Cloudflare D1 contention; keep local SQLite tests explicitly labeled as local behavior tests. Use a D1 unique-key write-intent ledger to guard immutable versioned R2 keys, then test failure/recovery at each format boundary. Preserve the existing source-derived manifest check and `npm run sync` build path rather than creating a second source of truth.
 
 **Tech Stack:** TypeScript, Vitest, QFlareBot PluginDB, Cloudflare D1 REST API for opt-in remote contention tests, Cloudflare R2 binding, GitHub Actions, `qqbot-plugin build`.
 
@@ -153,3 +153,10 @@
 - Ruling: Use the D1 immutable-write ledger rather than R2 binding `onlyIf` — the actual QFlareBot `ScopedR2` interface does not expose conditional headers/options — cost if wrong: external writers that bypass this plugin's D1 ledger are not serialized; read-back SHA-256 checks still detect conflicting bytes before the plugin reports success.
 - Ruling: Bind async artifact IDs to stable job IDs and recover reserved bytes after interrupted D1 commits — otherwise a crash after artifact commit but before queue completion can create a second artifact on retry — cost if wrong: stable IDs can collide if invocation scope is incomplete, so invocation hashes include actor and conversation scope and the payload digest is checked.
 - Ruling: Do not use the existing `qqbot` or `xiaoman-delivery-db` databases for the remote concurrency test — Cloudflare account inspection showed both are production databases, not isolated test databases — cost if wrong: the D1 test remains unexecuted until a dedicated test database is provisioned.
+
+
+## Verification Evidence
+
+- Dedicated Cloudflare D1 database provisioned: `xiaoman-artifact-test` (isolated from the two existing production databases).
+- Real D1 run via the authenticated Cloudflare connection: 12 concurrent idempotent inserts produced exactly 1 winner; replay with a different digest produced 0 changes and preserved the original digest; 16 concurrent production-shape claim updates produced exactly 1 winner; persisted state was `status=running`, `stage=generating`, `attempt=1`. Temporary probe table was dropped.
+- The GitHub Actions workflow is retained for repeatable future runs. To enable it, add repository secrets `CLOUDFLARE_API_TOKEN` (D1 Read + Write), `CLOUDFLARE_ACCOUNT_ID`, and `D1_TEST_DATABASE_ID` (the dedicated test database UUID). The workflow and script refuse a database whose name does not contain `test` or contains `prod`.
