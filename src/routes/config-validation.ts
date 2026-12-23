@@ -40,6 +40,7 @@ export function validateConfigField(
   const STRINGS = [
     'model',
     'system_prompt',
+    'owner_user_id',
     'default_persona',
     'wake_prefix',
     'timezone',
