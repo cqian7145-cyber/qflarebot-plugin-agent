@@ -51,10 +51,10 @@ try {
   created = true
 
   const now = Date.now()
-  const payload = ['job-stable-invocation', 'test-user', 'test-conversation', 'sha256:fixture', 'queued', 0, 3, null, null, now, now, now]
+  const payload = ['job-stable-invocation', 'test-user', 'test-conversation', 'sha256:fixture', 'queued', 0, 3, now, now, now]
   const insertSql = `INSERT INTO "${table}"
-    (id,user_id,user_conversation,request_hash,status,attempt,max_attempts,lease_owner,lease_expires_at,created_at,updated_at,next_run_at)
-    VALUES (?,?,?,?,?, ?,?,?, ?,?,?,?) ON CONFLICT(id) DO NOTHING`
+    (id,user_id,user_conversation,request_hash,status,attempt,max_attempts,created_at,updated_at,next_run_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`
   const insertResults = await Promise.all(
     Array.from({ length: 12 }, () => query(insertSql, payload)),
   )
