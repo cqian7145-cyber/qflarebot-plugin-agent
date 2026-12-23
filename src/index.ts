@@ -51,6 +51,7 @@ import {
   pruneToolAudit,
 } from './store/d1.js'
 import { trackRecovery, dueRecovery, finishRecovery, migrateLegacyRecovery } from './store/recovery.js'
+import { recoverExpiredArtifactJobs } from './artifacts/index.js'
 import { createPageRoutes } from './routes.js'
 import {
   listAllFragments,
@@ -639,6 +640,17 @@ export default definePlugin<AgentConfig>({
       async handler({ ctx }) {
         const startedAt = Date.now()
         const cfg = await resolveConfig(ctx)
+
+        // Durable Artifact Job lease recovery: every minute, return abandoned worker leases
+        // to the queue (or fail them when the retry budget is exhausted).
+        if (cfg.enable_artifacts) {
+          try {
+            const recovered = await recoverExpiredArtifactJobs(ctx.db, Date.now(), 25)
+            if (recovered > 0) ctx.logger.warn('恢复过期的 Artifact Jobs', { recovered })
+          } catch (error) {
+            ctx.logger.warn('Artifact Job 恢复检查失败', { error: String(error) })
+          }
+        }
 
         const hasDueSchedule = cfg.enable_schedule
           ? (await listDueSchedules(ctx.db, Date.now(), 1)).length > 0
