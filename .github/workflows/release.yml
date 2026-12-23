@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Validate, build, and publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Agent plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+
+      - name: Checkout QFlareBot framework
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cqian7145-cyber/QFlareBot
+          path: QFlareBot
+          ref: ${{ vars.QFLAREBOT_REF || 'feat/xiaoman-harness' }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        with:
+          package_json_file: QFlareBot/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+
+      - name: Install and build framework dependencies
+        working-directory: QFlareBot
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter '@qqbot/plugin-cli...' --filter '@qqbot/projector...' build
+
+      - name: Install Agent dependencies
+        working-directory: plugin
+        run: npm ci
+
+      - name: Verify tag matches package version
+        working-directory: plugin
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="v$(node -p "require('./package.json').version")"
+          if [ "$RELEASE_TAG" != "$VERSION" ]; then
+            echo "::error::Tag $RELEASE_TAG does not match package version $VERSION"
+            exit 1
+          fi
+
+      - name: Typecheck
+        working-directory: plugin
+        run: npm run typecheck
+
+      - name: Build plugin and synchronize manifest
+        working-directory: plugin
+        run: npm run sync
+
+      - name: Verify committed manifest
+        working-directory: plugin
+        run: |
+          if ! git diff --quiet -- manifest.json; then
+            echo "::error file=manifest.json::Generated manifest differs from the committed manifest."
+            git --no-pager diff -- manifest.json
+            exit 1
+          fi
+
+      - name: Unit tests
+        working-directory: plugin
+        run: npm test
+
+      - name: Integration typecheck
+        working-directory: plugin
+        run: npm run typecheck:integration
+
+      - name: Integration tests
+        working-directory: plugin
+        run: npm run test:integration
+
+      - name: Package installable build output
+        working-directory: plugin
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          ASSET="qflarebot-plugin-agent-${RELEASE_TAG}.zip"
+          test -d dist
+          zip -qr "$ASSET" dist manifest.json package.json README.md docs
+          echo "RELEASE_ASSET=$ASSET" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        working-directory: plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
+            --verify-tag \
+            --title "QFlareBot Agent $RELEASE_TAG" \
+            --generate-notes
