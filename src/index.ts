@@ -51,7 +51,9 @@ import {
   pruneToolAudit,
 } from './store/d1.js'
 import { trackRecovery, dueRecovery, finishRecovery, migrateLegacyRecovery } from './store/recovery.js'
-import { recoverExpiredArtifactJobs } from './artifacts/index.js'
+import { recoverExpiredArtifactJobs, runOneArtifactJob } from './artifacts/index.js'
+import type { ArtifactJobPayload } from './artifacts/index.js'
+import { ensureArtifactEngineReady, hasR2 } from './agent/run.js'
 import { createPageRoutes } from './routes.js'
 import {
   listAllFragments,
@@ -647,6 +649,32 @@ export default definePlugin<AgentConfig>({
           try {
             const recovered = await recoverExpiredArtifactJobs(ctx.db, Date.now(), 25)
             if (recovered > 0) ctx.logger.warn('恢复过期的 Artifact Jobs', { recovered })
+            // Consume a bounded number of durable jobs per cron tick. Each job uses the
+            // same ArtifactService/Provider/R2/D1 pipeline as synchronous artifact.create.
+            const r2Ready = await hasR2(ctx)
+            const engine = await ensureArtifactEngineReady(ctx, r2Ready, ctx.logger)
+            const workerId = `cron:${ctx.botId}:artifact`
+            for (let index = 0; index < 2; index += 1) {
+              const processed = await runOneArtifactJob({
+                db: ctx.db,
+                workerId,
+                processor: {
+                  async process(job, payload: ArtifactJobPayload) {
+                    const actor = payload.actor
+                    let outcome
+                    switch (payload.format) {
+                      case 'docx': outcome = await engine.service.create(actor, { format: 'docx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').DocxCreateSpec }); break
+                      case 'pdf': outcome = await engine.service.create(actor, { format: 'pdf', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').PdfCreateSpec }); break
+                      case 'pptx': outcome = await engine.service.create(actor, { format: 'pptx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').PptxCreateSpec }); break
+                      case 'xlsx': outcome = await engine.service.create(actor, { format: 'xlsx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').XlsxCreateSpec }); break
+                    }
+                    ctx.logger.info('Artifact Job 文件生成成功', { jobId: job.id, artifactId: outcome.artifact.id, filename: outcome.artifact.filename })
+                    return { artifactId: outcome.artifact.id, filename: outcome.artifact.filename }
+                  },
+                },
+              })
+              if (!processed) break
+            }
           } catch (error) {
             ctx.logger.warn('Artifact Job 恢复检查失败', { error: String(error) })
           }
