@@ -1267,7 +1267,7 @@ export async function buildRegistry(
   if (config.enable_memory) {
     const memoryEngineGetter =
       extras?.getMemoryEngine ?? (() => createMemoryEngineFromContext(ctx))
-    tools.push(...createMemoryTools(memoryEngineGetter))
+    tools.push(...createMemoryTools(memoryEngineGetter, ctx.botAdmins ?? []))
   }
 
   if (config.enable_skills || config.enable_artifacts) {
