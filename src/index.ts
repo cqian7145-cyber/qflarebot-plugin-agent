@@ -198,6 +198,58 @@ export default definePlugin<AgentConfig>({
       },
     },
 
+    file: {
+      aliases: ['文档'],
+      description: '文件生成、读取、编辑与转换',
+      usage: '/file <任务>',
+      async handler({ session, ctx, argText }) {
+        const task = argText.trim()
+        if (!task) return '用法：/file <你的文件任务>。例如：/file 帮我生成一份项目周报'
+        await handleMessage(session, ctx, `请使用当前已启用的 Artifact Engine 和相关技能完成文件任务。保留本轮消息中的附件与上下文。用户的任务是：${task}`)
+        return undefined
+      },
+    },
+
+    memory: {
+      aliases: ['记忆'],
+      description: '长期记忆查询、保存与更新',
+      usage: '/memory <任务>',
+      async handler({ session, ctx, argText }) {
+        const task = argText.trim()
+        if (!task) return '用法：/memory <你的记忆任务>。例如：/memory 记住我偏好简洁的技术解释'
+        await handleMessage(session, ctx, `请在当前会话允许的隐私作用域内处理长期记忆任务。遵守记忆工具的权限与确认规则，不要访问其他会话的私有记忆。用户的任务是：${task}`)
+        return undefined
+      },
+    },
+
+    mcp: {
+      aliases: ['外部工具'],
+      description: '查看和使用已连接的 MCP 服务',
+      usage: '/mcp [任务]',
+      async handler({ session, ctx, argText }) {
+        const task = argText.trim()
+        const request = task
+          ? `请仅使用当前已配置且启用的 MCP 服务完成任务；不要擅自新增、删除或修改服务器配置。用户的任务是：${task}`
+          : '请列出当前实际连接且启用的 MCP 服务及其可用工具；如果没有连接或不可用，请明确说明，不要猜测。'
+        await handleMessage(session, ctx, request)
+        return undefined
+      },
+    },
+
+    tools: {
+      aliases: ['工具'],
+      description: '查看当前可调用工具目录',
+      usage: '/tools',
+      async handler({ session, ctx }) {
+        await handleMessage(
+          session,
+          ctx,
+          '请列出当前会话实际可调用的工具，按文件、记忆、MCP、联网、定时任务等类别归纳，并区分未启用或当前不可用的能力；不要把未注册的工具说成可用。',
+        )
+        return undefined
+      },
+    },
+
     reset: {
       description: '清空当前会话的记忆',
       // **破坏性操作，必须有门槛**：不声明就是 `member`，群里任何人
@@ -341,12 +393,16 @@ export default definePlugin<AgentConfig>({
           '/schedule [cancel <id>] — 查看/取消定时任务',
           '/persona [名字|off] — 查看/切换人格（群管理员）',
           '/status — 查看模型与工具状态',
+          '/file <任务> — 文件生成、读取、编辑与转换',
+          '/memory <任务> — 长期记忆查询、保存与更新',
+          '/mcp [任务] — 查看和使用已连接的 MCP 服务',
+          '/tools — 查看当前可调用工具目录',
           '/help — 就是这张清单',
         ]
         if (hasSkills) {
           lines.push('/skill [<id> [任务]] — 查看或激活技能')
         }
-        lines.push('', '中文别名也认：/停、/帮助、/用量、/新对话、/菜单。')
+        lines.push('', '中文别名也认：/停、/帮助、/用量、/新对话、/菜单、/文档、/记忆、/外部工具、/工具。')
         return lines.join('\n')
       },
     },

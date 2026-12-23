@@ -21,6 +21,38 @@
       "usage": "/ask <问题>"
     },
     {
+      "name": "file",
+      "aliases": [
+        "文档"
+      ],
+      "description": "文件生成、读取、编辑与转换",
+      "usage": "/file <任务>"
+    },
+    {
+      "name": "memory",
+      "aliases": [
+        "记忆"
+      ],
+      "description": "长期记忆查询、保存与更新",
+      "usage": "/memory <任务>"
+    },
+    {
+      "name": "mcp",
+      "aliases": [
+        "外部工具"
+      ],
+      "description": "查看和使用已连接的 MCP 服务",
+      "usage": "/mcp [任务]"
+    },
+    {
+      "name": "tools",
+      "aliases": [
+        "工具"
+      ],
+      "description": "查看当前可调用工具目录",
+      "usage": "/tools"
+    },
+    {
       "name": "reset",
       "description": "清空当前会话的记忆",
       "permission": "group_admin"
