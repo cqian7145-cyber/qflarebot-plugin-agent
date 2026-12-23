@@ -96,6 +96,8 @@ const DELIVERY_CONFIG_FIELDS: ToolConfigField[] = [
 
 export interface CreateArtifactToolsOptions {
   db?: PluginDB
+  /** Explicit rollout gate; synchronous behavior remains the default until async worker acceptance passes. */
+  asyncJobsEnabled?: boolean
   getService: () => Promise<ArtifactService> | ArtifactService
   getDelivery?: () => Promise<ArtifactDelivery> | ArtifactDelivery
   botAdmins?: readonly string[]
@@ -194,7 +196,7 @@ export function createArtifactTools(options: CreateArtifactToolsOptions): Regist
           const caption = typeof raw['caption'] === 'string' ? raw['caption'].trim() : undefined
 
           const actor = toArtifactActor(context, options.botAdmins)
-          if (options.db) {
+          if (options.db && options.asyncJobsEnabled === true) {
             const queued = await enqueueArtifactJob(options.db, {
               format: formatRaw,
               ...(filename ? { filename } : {}),
