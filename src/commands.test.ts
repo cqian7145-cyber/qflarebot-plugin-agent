@@ -139,3 +139,26 @@ describe('stop 与 reset 的语义区分', () => {
     expect(cmd?.description).toContain('保留')
   })
 })
+
+describe('能力快捷入口', () => {
+  it('文件、长期记忆、MCP 和工具目录都有独立命令入口', () => {
+    for (const name of ['file', 'memory', 'mcp', 'tools']) {
+      expect(registeredCommands(), `缺少 ${name} 快捷命令`).toContain(name)
+    }
+  })
+
+  it('新增快捷入口均有明确用途描述和用法', () => {
+    const expected = {
+      file: ['文件', '/file <任务>'],
+      memory: ['记忆', '/memory <任务>'],
+      mcp: ['MCP', '/mcp [任务]'],
+      tools: ['工具', '/tools'],
+    } as const
+
+    for (const [name, [description, usage]] of Object.entries(expected)) {
+      const cmd = plugin.commands?.[name] as { description?: string; usage?: string } | undefined
+      expect(cmd?.description).toContain(description)
+      expect(cmd?.usage).toBe(usage)
+    }
+  })
+})
