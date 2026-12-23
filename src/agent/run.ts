@@ -541,7 +541,12 @@ async function runLoopOnce(input: {
         logger,
         conversationId: message.conversation,
         actorId: message.userId,
-        actorRole: message.memberRole ?? 'unknown',
+        // 仅将已通过 Owner OpenID + Bot Admin 双重校验的私聊标记为 owner。
+        // 普通 c2c 用户仍保持 level 3；群聊成员角色继续由平台 memberRole 决定。
+        actorRole:
+          message.scene === 'c2c' && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
+            ? 'owner'
+            : message.memberRole ?? 'unknown',
         scene: message.scene,
         targetId: message.targetId,
         runId,
