@@ -53,7 +53,6 @@ import {
 import { trackRecovery, dueRecovery, finishRecovery, migrateLegacyRecovery } from './store/recovery.js'
 import { recoverExpiredArtifactJobs, runOneArtifactJob } from './artifacts/index.js'
 import type { ArtifactJobPayload } from './artifacts/index.js'
-import { ensureArtifactEngineReady, hasR2 } from './agent/run.js'
 import { createPageRoutes } from './routes.js'
 import {
   listAllFragments,
