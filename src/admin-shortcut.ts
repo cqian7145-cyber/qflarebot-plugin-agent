@@ -345,7 +345,7 @@ async function handleSystemPrompt(
     const proposal = await getSystemPromptProposal(ctx.db, proposalId)
     if (!proposal || proposal.created_by !== actorId) return '没有找到由当前 Owner 创建的待确认提案。'
     if (proposal.status === 'applied') return '这个提示词提案已经应用过。'
-    if (proposal.status !== 'pending') return `提案当前状态为 ${proposal.status}，不能应用。`
+    if (proposal.status !== 'pending' && proposal.status !== 'applying') return `提案当前状态为 ${proposal.status}，不能应用。`
     if (!confirmed(confirmText)) {
       return [
         `待应用系统提示词提案：${proposal.id}`,
