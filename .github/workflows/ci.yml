@@ -5,6 +5,7 @@ on:
     branches: [main, feat/xiaoman-harness]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -67,30 +68,30 @@ jobs:
 
       - run: npm run typecheck
 
-      # 构建产物能不能生成在这一步暴露。
-      # 注意：这里**不校验** docs 里的命令描述宽度 —— 本仓库没有那样的检查，别被注释误导
-      - name: 构建插件
-        run: npm run build
+      # 真实执行 qqbot-plugin build，并将 dist/manifest.json 同步生成到仓库根 manifest.json。
+      - name: 构建插件并生成 Manifest
+        run: npm run sync
 
-      # src/manifest.test.ts 已经逐字段比对了仓库根的 manifest.json 与源码抽取结果，
-      # 这一步再对一次构建产物，覆盖「测试跑的是源码、构建跑的是产物」这个缝
-      - name: 校验声明清单与构建产物一致
+      # sync 会更新工作区 manifest；若与提交版本不同，说明提交者漏交了生成后的 manifest。
+      # 失败时仍上传构建产物，方便通过 Actions 下载并检查生成结果。
+      - name: 校验生成的 Manifest 已提交
         run: |
-          node -e "
-            const fs = require('node:fs');
-            const built = JSON.parse(fs.readFileSync('dist/manifest.json', 'utf8'));
-            const declared = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
-            const stable = (v) => {
-              if (v === null || typeof v !== 'object') return JSON.stringify(v);
-              if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
-              return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
-            };
-            if (stable(built) !== stable(declared)) {
-              console.error('manifest.json（声明清单）与 dist/manifest.json 不一致：');
-              console.error('请运行 npm run sync 后提交新的 manifest.json');
-              process.exit(1);
-            }
-          "
+          if ! git diff --quiet -- manifest.json; then
+            echo "::error file=manifest.json::构建生成的 manifest.json 与仓库提交版本不一致。请下载 build-artifacts 中的 dist/manifest.json，或本地运行 npm run sync 后提交。"
+            git --no-pager diff -- manifest.json
+            exit 1
+          fi
+
+      - name: 上传构建产物
+        if: always() && hashFiles('dist/**') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agent-${{ github.sha }}-build
+          path: |
+            dist/
+            manifest.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - run: npm test
 
