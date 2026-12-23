@@ -21,6 +21,7 @@ import {
   inspectUploadedFileSecurity,
   mimeTypeForFormat,
   sanitizeArtifactFilename,
+  sanitizeStorageSegment,
 } from './security.js'
 import type { ArtifactStorage } from './storage.js'
 import type {
@@ -131,6 +132,7 @@ export class ArtifactService {
     input: {
       format: F
       filename?: string
+      artifactId?: string
       spec: ArtifactCreateSpecByFormat[F]
       ttlMs?: number
     },
@@ -138,7 +140,41 @@ export class ArtifactService {
     const startedAt = Date.now()
     const provider = this.registry.require(input.format)
     const safeFilename = sanitizeArtifactFilename(input.filename, input.format)
-    const artifactId = `art_${crypto.randomUUID()}`
+    const artifactId = input.artifactId
+      ? sanitizeStorageSegment(input.artifactId, 'artifactId')
+      : `art_${crypto.randomUUID()}`
+
+    // Async job retries reuse the same artifact ID. If the prior attempt committed D1
+    // but failed to persist its queue completion, return the committed artifact without
+    // invoking a Provider or creating a second artifact row.
+    if (input.artifactId) {
+      const existing = await this.metadataStore.getArtifact(artifactId, actor.userId, actor.isBotAdmin)
+      if (existing) {
+        if (existing.conversationId !== actor.conversationId || existing.format !== input.format) {
+          throw new Error('Artifact idempotency conflict: stable artifact ID is bound to a different conversation or format')
+        }
+        const existingVersion = await this.metadataStore.getVersion(
+          artifactId, existing.currentVersion, actor.userId, actor.isBotAdmin,
+        )
+        if (!existingVersion) throw new Error('Committed artifact is missing its current version record')
+        const score = typeof existing.metadata['validationScore'] === 'number'
+          ? existing.metadata['validationScore'] as number : 100
+        return {
+          artifact: existing,
+          version: existingVersion,
+          validation: { valid: true, format: existing.format, score, issues: [], stats: { idempotentReplay: true }, checkedAt: existing.updatedAt },
+          jobId: `job_replay_${artifactId}`,
+          repaired: existing.metadata['repaired'] === true,
+          repairAttempts: 0,
+          warnings: [],
+          metrics: { generateMs: 0, validateMs: 0, repairMs: 0, storageMs: 0, totalMs: 0, fileSize: existing.fileSize, repairAttempts: 0 },
+        }
+      }
+    }
+
+    const r2Key = buildArtifactR2Key({
+      userId: actor.userId, artifactId, version: 1, filename: safeFilename, format: input.format,
+    })
 
     const job = await this.metadataStore.startJob({
       userId: actor.userId,
@@ -149,11 +185,27 @@ export class ArtifactService {
 
     try {
       const genStart = Date.now()
-      const created = await provider.create({
-        format: input.format,
-        filename: safeFilename,
-        spec: input.spec,
-      })
+      const reserved = await this.storage.getReservedBinary(r2Key, mimeTypeForFormat(input.format))
+      let created
+      if (reserved) {
+        const recoveredRead = await provider.read({ format: input.format, bytes: reserved.bytes, filename: safeFilename })
+        created = {
+          format: input.format,
+          mimeType: mimeTypeForFormat(input.format),
+          filename: safeFilename,
+          bytes: reserved.bytes,
+          ...(recoveredRead.pageCount !== undefined ? { pageCount: recoveredRead.pageCount } : {}),
+          ...(recoveredRead.sheets ? { sheetCount: recoveredRead.sheets.length } : {}),
+          ...(recoveredRead.slides ? { slideCount: recoveredRead.slides.length } : {}),
+          metadata: { ...(recoveredRead.metadata ?? {}), recoveredFromStorage: true },
+        }
+      } else {
+        created = await provider.create({
+          format: input.format,
+          filename: safeFilename,
+          spec: input.spec,
+        })
+      }
       const generateMs = Date.now() - genStart
 
       const qaOutcome = await this.runValidateAndRepairLoop(
@@ -169,14 +221,6 @@ export class ArtifactService {
           .join('；')
         throw new Error(`文件生成未通过质量检查（已尝试修复 ${qaOutcome.attempts} 次）：${errReasons}`)
       }
-
-      const r2Key = buildArtifactR2Key({
-        userId: actor.userId,
-        artifactId,
-        version: 1,
-        filename: safeFilename,
-        format: input.format,
-      })
 
       const storeStart = Date.now()
       const stored = await this.storage.putBinary({
