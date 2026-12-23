@@ -16,6 +16,19 @@ if (!token || !accountId || !databaseId) {
 const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`
 const table = `artifact_claim_probe_${randomUUID().replaceAll('-', '')}`
 
+const databaseResponse = await fetch(
+  `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}`,
+  { headers: { Authorization: `Bearer ${token}` } },
+)
+const databaseBody = await databaseResponse.json()
+if (!databaseResponse.ok || databaseBody.success !== true) {
+  throw new Error(`Unable to verify D1 test database metadata (HTTP ${databaseResponse.status})`)
+}
+const databaseName = String(databaseBody.result?.name ?? '').toLowerCase()
+if (!databaseName.includes('test') || /prod|production/.test(databaseName)) {
+  throw new Error('Refusing to run: D1_TEST_DATABASE_ID must identify a dedicated database whose name includes "test" and excludes "prod".')
+}
+
 async function query(sql, params = []) {
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -32,7 +45,7 @@ async function query(sql, params = []) {
   return body.result?.[0] ?? { meta: { changes: 0 }, results: [] }
 }
 
-let created = false
+let created = true
 try {
   await query(`CREATE TABLE "${table}" (
     id TEXT PRIMARY KEY,
