@@ -12,6 +12,8 @@ export async function ensureArtifactJobSchema(db: PluginDB): Promise<void> {
     progress INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
     next_run_at INTEGER NOT NULL, completed_at INTEGER
   ) WITHOUT ROWID`)
+  // Safe additive upgrade for installations created before delivery attempt caps existed.
+  await db.exec('ALTER TABLE {artifact_async_jobs} ADD COLUMN delivery_max_attempts INTEGER NOT NULL DEFAULT 5').catch(() => undefined)
   await db.exec('CREATE INDEX IF NOT EXISTS {artifact_async_jobs_due_idx} ON {artifact_async_jobs}(status, next_run_at, created_at)')
   await db.exec('CREATE INDEX IF NOT EXISTS {artifact_async_jobs_conversation_idx} ON {artifact_async_jobs}(user_conversation, created_at)')
 }
