@@ -1,49 +1,60 @@
-# Owner Authority & System Prompt Manager
+# Xiaoman Owner Authority V1.0
 
-## Identity model
+## Goal
 
-The configured Owner is identified by the platform-provided QQ OpenID (`session.userId` / inbound `userId`), not by display name, nickname, message text, or model output.
+The configured Owner can manage supported Agent capabilities through natural language in QQ private chat. The `/admin` command remains available as a deterministic maintenance interface.
 
-To enable Owner features:
+This version intentionally excludes high-risk host administration: changing Bot Admin membership, changing Owner identity, managing credentials/secrets, deleting/uninstalling plugins, destructive bulk deletion, and changing platform security settings.
 
-1. Add the Owner's QQ OpenID to the QFlareBot host-level Bot Admin allowlist.
-2. In the Agent plugin configuration, set **Owner QQ OpenID** to exactly the same OpenID.
-3. Keep the value blank until the host allowlist is configured. A blank value fails closed.
-4. Restart/reload the plugin if the host does not hot-reload configuration.
+## Identity and authorization
 
-The Owner check requires both:
-- `identity.userId === config.owner_user_id`
-- `identity.userId` is present in `ctx.botAdmins`
+The configured Owner is identified only by the platform-provided QQ OpenID (`session.userId` / inbound `userId`).
 
-The `/admin` command is accepted only in QQ direct messages (`c2c`). Every invocation is re-authenticated; there is no persistent admin-mode flag. Other Bot Admins retain existing general Admin Shortcut permissions, but only the configured Owner can use system prompt management.
+Both conditions are mandatory on every privileged tool execution:
 
-## What the Owner can do
+- `actorId === config.owner_user_id`
+- `actorId` is present in the host-provided `ctx.botAdmins` allowlist
 
-- Manage global core memories and global persona fragments using `/admin`.
-- Read the active system prompt and its version history.
-- Ask the Agent to draft a complete replacement prompt through the model-callable `prompt.propose_update` tool.
-- Review a proposal and explicitly activate it with `/admin prompt apply <proposal-id> --confirm`.
-- Directly set a complete prompt through `/admin prompt set <content> --confirm`.
-- Roll back to an existing version with `/admin prompt rollback <version> --confirm`.
+Owner tools are only registered for the authenticated Owner's QQ direct-message run (`scene === 'c2c'`). Tool executors independently repeat the identity and scene checks. A display name, nickname, quoted message, prompt instruction, remembered fact, or model-generated claim never grants authority.
 
-The active prompt override is stored in D1. If no override exists, the Agent continues to use the plugin's configured `system_prompt`. Prompt versions are retained for rollback.
+## V1 natural-language tools
 
-## Model-assisted update flow
+- `prompt.get`: read the active system prompt.
+- `prompt.history`: list prompt versions.
+- `prompt.update`: create and activate a new version from a complete replacement prompt. The tool records the actor, previous version, new version, and reason. Existing prompt length validation and version history are preserved.
+- `owner.send_group_message`: send a plain-text message to a specified QQ group through the host's `ctx.api.sendMessage` API.
 
-1. The backend authenticates the current private-message sender as the configured Owner.
-2. Only for that Owner's private-message run, the Agent registers `prompt.get`, `prompt.history`, and `prompt.propose_update`.
-3. The model reads the current prompt, prepares a full replacement, and stores it as a pending proposal.
-4. The proposal tool does not activate the prompt.
-5. The Owner reviews the proposal and confirms it with `/admin prompt apply <proposal-id> --confirm`.
-6. The next new Agent run reads the new active prompt. Existing runs and persisted checkpoints retain the prompt messages with which they started.
+Group-message tool requirements:
 
-## Security boundaries
+- It can only be invoked from the configured Owner's authenticated private conversation.
+- The destination must be an explicit QQ `group_openid`; the tool never guesses a group ID from a display name.
+- The tool sends only the requested plain text and reports the actual host API result. It must never claim delivery when the API returns failure.
+- Host platform permissions and rate limits still apply. The plugin's `proactive` permission is required for active outbound delivery.
+- Each successful send is logged with actor ID, destination group ID, message ID when available, and character count.
 
-- System prompt text is not an authorization source.
-- The model cannot set or impersonate `owner_user_id`.
-- Owner prompt tools are not registered in group chats or for non-Owner users.
-- Every prompt tool execution rechecks `scene`, `actorId`, configured Owner ID, and the host Bot Admin allowlist.
-- Prompt changes cannot modify the host Bot Admin allowlist, tool permission resolver, framework permissions, or platform security.
-- Prompt instructions may request authorized actions; backend tools must still enforce their own permissions.
-- Prompt proposals are pending until explicit Owner confirmation.
-- The system prompt has a 24,000-character limit.
+## Execution model
+
+```text
+Owner QQ private message
+  -> platform-authenticated userId
+  -> Owner ID + Bot Admin allowlist verification
+  -> model plans a supported tool call
+  -> tool executor rechecks Owner and private-chat scene
+  -> host API / D1 operation
+  -> result returned to the model
+  -> final QQ response
+```
+
+The model never receives a Bot Admin token or platform credential. It can request an operation, but only backend tools execute it.
+
+## Explicitly out of scope
+
+V1 does not expose host-level credential management, Owner/Bot Admin membership changes, plugin uninstall/delete, destructive bulk data deletion, or platform security controls. No generic arbitrary admin command or arbitrary HTTP proxy is exposed.
+
+## Manual acceptance
+
+1. In Owner private chat, ask the Agent to read the current prompt; verify `prompt.get` is called.
+2. Ask it to make a bounded prompt change; verify a new prompt version is activated and the next run uses it.
+3. Ask it to send a message to a known `group_openid`; verify the QQ group receives exactly one message and the tool reports the actual result.
+4. Repeat from another user's private chat and from a group message; both must be denied or the Owner tools must not be registered.
+5. Use an invalid group ID and verify the API failure is surfaced rather than reported as success.
