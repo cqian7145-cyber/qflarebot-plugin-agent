@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createTestDb } from '../../../store/sqlite-test-db.js'
+import { createTestDb } from '../../store/sqlite-test-db.js'
 import { claimArtifactJob } from './worker.js'
 import { ensureArtifactJobSchema, insertArtifactJob, claimArtifactDelivery, finishArtifactDelivery, listDueArtifactDeliveries } from './store.js'
 import type { ArtifactJobPayload } from './state.js'
