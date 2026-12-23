@@ -66,6 +66,15 @@ jobs:
             npm install
           fi
 
+      - name: Validate the opt-in D1 smoke test without credentials
+        run: |
+          node --check scripts/d1-artifact-concurrency-smoke.mjs
+          if env -u CLOUDFLARE_API_TOKEN -u CLOUDFLARE_ACCOUNT_ID -u D1_TEST_DATABASE_ID node scripts/d1-artifact-concurrency-smoke.mjs >/tmp/d1-smoke-guard.log 2>&1; then
+            echo "::error::D1 smoke test unexpectedly ran without credentials"
+            exit 1
+          fi
+          grep -q "no D1 request was sent" /tmp/d1-smoke-guard.log
+
       - run: npm run typecheck
 
       # 单元测试会直接导入独立 Delivery Engine 的 Worker 入口；为其安装真实 workspace 依赖。
