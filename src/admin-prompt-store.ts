@@ -40,18 +40,18 @@ export async function createSystemPromptVersion(
   }
 
   const createdAt = Date.now()
-  // 在单条 INSERT ... SELECT 中分配版本号，避免并发管理员请求先读 MAX 再撞主键。
-  await db.run(
+  // INSERT ... SELECT ... RETURNING 在单条 SQLite 语句中分配并返回版本号，
+  // 避免并发 Owner 操作先读 MAX 再写入造成版本号竞争。
+  const allocated = await db.first<{ version: number }>(
     `INSERT INTO {admin_prompt_versions} (version, content, created_by, created_at)
-     SELECT COALESCE(MAX(version), 0) + 1, ?, ?, ? FROM {admin_prompt_versions}`,
+     SELECT COALESCE(MAX(version), 0) + 1, ?, ?, ? FROM {admin_prompt_versions}
+     RETURNING version`,
     normalized,
     actorId,
     createdAt,
   )
-  const latest = await db.first<{ version: number }>(
-    `SELECT MAX(version) AS version FROM {admin_prompt_versions}`,
-  )
-  const version = latest?.version ?? 1
+  if (!allocated) throw new Error('系统提示词版本分配失败')
+  const version = allocated.version
   await db.run(
     `INSERT INTO {admin_prompt_state} (key, active_version, updated_at)
      VALUES ('system_prompt', ?, ?)
