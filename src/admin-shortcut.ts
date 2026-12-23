@@ -301,7 +301,7 @@ async function handleSystemPrompt(
     return [
       '待确认的系统提示词提案：',
       ...proposals.map((item) => `[${item.id}] ${item.reason || '未填写原因'} | ${item.content.length} 字符 | ${new Date(item.created_at).toISOString()}`),
-    ].join('\\n')
+    ].join('\n')
   }
 
   if (action === 'history') {
@@ -311,7 +311,7 @@ async function handleSystemPrompt(
     return [
       `系统提示词版本（当前：${active ? `v${active.version}` : '插件默认配置'}）：`,
       ...versions.map((item) => `v${item.version} | ${new Date(item.created_at).toISOString()} | ${item.created_by} | ${item.content.length} 字符`),
-    ].join('\\n')
+    ].join('\n')
   }
 
   if (action === 'set' || action === 'replace') {
@@ -320,7 +320,7 @@ async function handleSystemPrompt(
     if (!confirmed(rest)) {
       const active = await getActiveSystemPrompt(ctx.db)
       const current = active?.content ?? ctx.config.system_prompt
-      const excerpt = content.length > 1200 ? content.slice(0, 1200) + '\\n……（预览截断）' : content
+      const excerpt = content.length > 1200 ? content.slice(0, 1200) + '\n……（预览截断）' : content
       return [
         '系统提示词修改预览（尚未写入）：',
         `当前版本：${active ? `v${active.version}` : '插件配置'}`,
@@ -332,7 +332,7 @@ async function handleSystemPrompt(
         excerpt,
         '',
         '确认应用请重复完整命令并追加 --confirm。',
-      ].join('\\n')
+      ].join('\n')
     }
     const saved = await createSystemPromptVersion(ctx.db, content, actorId)
     ctx.logger.info('Owner 更新系统提示词', { actorId, version: saved.version, chars: saved.content.length })
@@ -355,7 +355,7 @@ async function handleSystemPrompt(
         proposal.content.slice(0, 1800),
         '',
         `确认后执行：/admin prompt apply ${proposal.id} --confirm`,
-      ].join('\\n')
+      ].join('\n')
     }
     const claimed = await claimSystemPromptProposal(ctx.db, proposalId, actorId)
     if (!claimed) return '提案已被处理或状态已变化，请重新查看提案。'
