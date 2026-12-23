@@ -51,7 +51,7 @@ import {
   pruneToolAudit,
 } from './store/d1.js'
 import { trackRecovery, dueRecovery, finishRecovery, migrateLegacyRecovery } from './store/recovery.js'
-import { recoverExpiredArtifactJobs, runOneArtifactJob } from './artifacts/index.js'
+import { recoverExpiredArtifactJobs, runOneArtifactJob, listDueArtifactDeliveries, claimArtifactDelivery, finishArtifactDelivery, recoverStaleArtifactDeliveries } from './artifacts/index.js'
 import type { ArtifactJobPayload } from './artifacts/index.js'
 import { createPageRoutes } from './routes.js'
 import {
@@ -715,6 +715,53 @@ export default definePlugin<AgentConfig>({
                 },
               })
               if (!processed) break
+            }
+
+            // Retry delivery independently: never rerun a Provider for an already-created artifact.
+            const staleDeliveries = await recoverStaleArtifactDeliveries(ctx.db, Date.now(), 120_000, 25)
+            if (staleDeliveries > 0) ctx.logger.warn('恢复结果未知的过期文件交付任务（可能重复发送）', { staleDeliveries })
+            const dueDeliveries = await listDueArtifactDeliveries(ctx.db, Date.now(), 5)
+            for (const deliveryJob of dueDeliveries) {
+              if (!deliveryJob.artifact_id) continue
+              const claimed = await claimArtifactDelivery(ctx.db, deliveryJob.id, Date.now())
+              if (!claimed) continue
+              const payload = JSON.parse(deliveryJob.payload_json) as ArtifactJobPayload
+              const deliveryActor = { ...payload.actor, runId: deliveryJob.id }
+              try {
+                const delivered = await engine.delivery.deliver({
+                  actor: deliveryActor,
+                  artifactId: deliveryJob.artifact_id,
+                  version: 1,
+                  ...(payload.caption ? { caption: payload.caption } : {}),
+                  sendMedia: async (media) => {
+                    const sent = await ctx.api.sendMessage(
+                      { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
+                      { media: { type: 'file', ...(media.base64 ? { base64: media.base64 } : {}), ...(media.filename ? { filename: media.filename } : {}) } },
+                    )
+                    return sent.ok
+                  },
+                  sendText: async (message) => {
+                    const sent = await ctx.api.sendMessage(
+                      { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
+                      message,
+                    )
+                    return sent.ok
+                  },
+                })
+                await finishArtifactDelivery(ctx.db, deliveryJob.id, {
+                  ok: delivered.ok,
+                  ...(!delivered.ok ? { error: delivered.errorMessage ?? 'QQ delivery failed' } : {}),
+                })
+                if (!delivered.ok) {
+                  await ctx.api.sendMessage(
+                    { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
+                    `文件已生成，但本次 QQ 交付仍失败。任务编号：${deliveryJob.id}`,
+                  ).catch(error => ctx.logger.warn('Artifact delivery retry notification failed', { jobId: deliveryJob.id, error: String(error) }))
+                }
+              } catch (error) {
+                await finishArtifactDelivery(ctx.db, deliveryJob.id, { ok: false, error: error instanceof Error ? error.message : String(error) })
+                ctx.logger.warn('Artifact delivery retry failed', { jobId: deliveryJob.id, error: String(error) })
+              }
             }
           } catch (error) {
             ctx.logger.warn('Artifact Job 恢复检查失败', { error: String(error) })
