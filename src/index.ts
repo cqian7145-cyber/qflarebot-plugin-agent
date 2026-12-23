@@ -192,7 +192,7 @@ export default definePlugin<AgentConfig>({
     admin: {
       aliases: ['管理', '师尊管理'],
       description: '师尊专属全局管理入口（仅 Bot Admin 私聊）',
-      usage: '/admin [memory|persona|tasks|tools]',
+      usage: '/admin [memory|persona|prompt|tasks|tools]',
       async handler({ session, ctx, argText }) {
         return handleAdminShortcut(session, ctx, argText)
       },
