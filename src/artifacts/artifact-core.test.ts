@@ -398,6 +398,58 @@ describe('Phase 2.3: ArtifactService + Storage + MetadataStore（版本追溯、
     expect(failedJobs[0]?.errorMessage).toContain('simulated_d1_commit_failure')
   })
 
+  it('D1 提交失败且 R2 补偿删除失败时，从已上传对象恢复而不重复生成', async () => {
+    const { db } = makeDb()
+    const { r2, store: r2Map } = createMemoryR2()
+    const originalDelete = r2.delete.bind(r2)
+    let failDeleteOnce = true
+    r2.delete = async (key) => {
+      if (failDeleteOnce) {
+        failDeleteOnce = false
+        throw new Error('simulated_r2_delete_failure')
+      }
+      return originalDelete(key)
+    }
+
+    const provider = createMockDocxProvider()
+    let createCalls = 0
+    const originalCreate = provider.create.bind(provider)
+    provider.create = async (input) => {
+      createCalls += 1
+      return originalCreate(input)
+    }
+    const registry = new ArtifactRegistry().register(provider)
+    const storage = new ArtifactStorage({ r2, db })
+    let failCommitOnce = true
+    const flakyDb: PluginDB = {
+      ...db,
+      async batch<T = Record<string, unknown>>(statements: readonly DBStatement[]): Promise<Array<DBBatchResult<T>>> {
+        if (failCommitOnce && statements.some((statement) => statement.sql.includes('INSERT INTO {artifacts}'))) {
+          failCommitOnce = false
+          throw new Error('simulated_d1_commit_failure')
+        }
+        return db.batch<T>(statements)
+      },
+    }
+    const metadataStore = new ArtifactMetadataStore(flakyDb)
+    const service = new ArtifactService({ registry, storage, metadataStore })
+    const input = {
+      format: 'docx' as const,
+      artifactId: 'art_stable_job_recovery',
+      filename: 'R2恢复测试.docx',
+      spec: { title: 'R2 已上传对象恢复', blocks: [] },
+    }
+
+    await expect(service.create(actorAlice, input)).rejects.toThrow('simulated_d1_commit_failure')
+    expect(r2Map.size).toBe(1)
+
+    const recovered = await service.create(actorAlice, input)
+    expect(recovered.artifact.id).toBe(input.artifactId)
+    expect(createCalls).toBe(1)
+    expect(r2Map.size).toBe(1)
+    expect((await service.readStored(actorAlice, input.artifactId)).result.text).toContain('R2 已上传对象恢复')
+  })
+
   it('同一异步 Job ID 重放时复用已提交 Artifact，不重复调用 Provider', async () => {
     const { db } = makeDb()
     const { r2, store: r2Map } = createMemoryR2()
