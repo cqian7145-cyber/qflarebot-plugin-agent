@@ -1326,6 +1326,7 @@ export async function buildRegistry(
       (() => ensureArtifactEngineReady(ctx, r2Ready, ctx.logger, converterCfg, undefined, deliveryCfg))
     tools.push(
       ...createArtifactTools({
+        db: ctx.db,
         getService: async () => (await artifactEngineGetter()).service,
         getDelivery: async () => (await artifactEngineGetter()).delivery,
         botAdmins: ctx.botAdmins ?? [],
