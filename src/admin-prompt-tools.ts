@@ -41,6 +41,16 @@ async function createProposal(
   return proposal
 }
 
+export async function listSystemPromptProposals(db: PluginDB, limit = 10): Promise<SystemPromptProposal[]> {
+  return db.all<SystemPromptProposal>(
+    `SELECT id, content, reason, created_by, created_at, status
+     FROM {admin_prompt_proposals}
+     WHERE status IN ('pending', 'applying')
+     ORDER BY created_at DESC LIMIT ?`,
+    Math.max(1, Math.min(20, Math.trunc(limit))),
+  )
+}
+
 export async function getSystemPromptProposal(db: PluginDB, id: string): Promise<SystemPromptProposal | null> {
   return db.first<SystemPromptProposal>(
     `SELECT id, content, reason, created_by, created_at, status
