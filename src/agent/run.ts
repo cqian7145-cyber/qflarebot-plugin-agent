@@ -278,7 +278,7 @@ async function runLoopOnce(input: {
         skillSessionState,
         ...(persona.allowedSkills !== undefined ? { allowedSkills: persona.allowedSkills } : {}),
         ...(message.scene === 'c2c' && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
-          ? { ownerPromptTools: { ownerId: config.owner_user_id, botAdmins: ctx.botAdmins ?? [], fallbackPrompt: config.system_prompt } }
+          ? { ownerPromptTools: { ownerId: config.owner_user_id, botAdmins: ctx.botAdmins ?? [], fallbackPrompt: config.system_prompt, sendGroupMessage: async (groupId, text) => { const result = await ctx.api.sendMessage({ scene: 'group', id: groupId }, text); return { ok: result.ok, ...(result.messageId ? { messageId: result.messageId } : {}), ...(result.error ? { error: result.error } : {}) } } } }
           : {}),
       },
     )
@@ -1152,7 +1152,7 @@ export interface BuildRegistryExtras {
   skillSessionState?: SkillRuntimeSessionState
   allowedSkills?: readonly string[]
   /** 仅当前入站消息已由后端验证为 Owner 私聊时，临时注册自我提示词管理工具。 */
-  ownerPromptTools?: { ownerId: string; botAdmins: readonly string[]; fallbackPrompt: string }
+  ownerPromptTools?: { ownerId: string; botAdmins: readonly string[]; fallbackPrompt: string; sendGroupMessage: (groupId: string, message: string) => Promise<{ ok: boolean; messageId?: string; error?: string }> }
 }
 
 const migratedArtifactDbs = new WeakSet<object>()
@@ -1381,6 +1381,7 @@ export async function buildRegistry(
       extras.ownerPromptTools.ownerId,
       extras.ownerPromptTools.botAdmins,
       extras.ownerPromptTools.fallbackPrompt,
+      extras.ownerPromptTools.sendGroupMessage,
     ))
   }
 
