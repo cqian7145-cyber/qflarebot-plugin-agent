@@ -169,6 +169,31 @@ export class ArtifactStorage {
     }
   }
 
+  /** Recover a previously reserved immutable object after a D1 commit interruption. */
+  async getReservedBinary(
+    r2Key: string,
+    expectedContentType: string,
+  ): Promise<{ bytes: Uint8Array; checksum: string } | null> {
+    if (!this.db) throw new Error('Artifact recovery requires the D1 immutable write ledger')
+    const reservation = await this.db.first<{
+      checksum: string
+      byte_size: number
+      content_type: string
+    }>('SELECT checksum,byte_size,content_type FROM {artifact_storage_writes} WHERE r2_key=?', r2Key)
+    if (!reservation) return null
+    if (reservation.content_type !== expectedContentType) {
+      throw new ArtifactImmutableKeyConflictError(r2Key)
+    }
+    const bytes = await this.getBinary(r2Key, reservation.checksum)
+    if (!bytes) {
+      throw new Error(`Artifact write reservation exists but stored bytes are missing: ${r2Key}`)
+    }
+    if (bytes.byteLength !== reservation.byte_size) {
+      throw new Error(`Artifact write reservation size mismatch: ${r2Key}`)
+    }
+    return { bytes, checksum: reservation.checksum }
+  }
+
   /**
    * 读取二进制对象，并在提供 `expectedChecksum` 时强制验证完整性。
    */
@@ -231,8 +256,16 @@ export class ArtifactStorage {
     const keys = (Array.isArray(r2KeyOrKeys) ? r2KeyOrKeys : [r2KeyOrKeys]).filter(Boolean)
     if (keys.length === 0) return
 
+    let releaseLedger = !this.r2
     if (this.r2) {
-      await this.r2.delete([...keys]).catch(() => undefined)
+      try {
+        await this.r2.delete([...keys])
+        const remaining = await Promise.all(keys.map((key) => this.r2!.head(key)))
+        releaseLedger = remaining.every((item) => item === null)
+      } catch {
+        // Keep the immutable reservation if physical deletion cannot be confirmed.
+        releaseLedger = false
+      }
     }
 
     if (this.db) {
@@ -240,6 +273,14 @@ export class ArtifactStorage {
         sql: `DELETE FROM {artifact_inline_blobs} WHERE r2_key = ?`,
         params: [k],
       }))
+      if (releaseLedger) {
+        for (const key of keys) {
+          statements.push({
+            sql: `DELETE FROM {artifact_storage_writes} WHERE r2_key = ?`,
+            params: [key],
+          })
+        }
+      }
       await this.db.batch(statements).catch(() => undefined)
     }
   }
