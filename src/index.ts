@@ -723,7 +723,8 @@ export default definePlugin<AgentConfig>({
             const dueDeliveries = await listDueArtifactDeliveries(ctx.db, Date.now(), 5)
             for (const deliveryJob of dueDeliveries) {
               if (!deliveryJob.artifact_id) continue
-              const claimed = await claimArtifactDelivery(ctx.db, deliveryJob.id, Date.now())
+              const deliveryWorkerId = `cron-delivery:${crypto.randomUUID()}`
+              const claimed = await claimArtifactDelivery(ctx.db, deliveryJob.id, deliveryWorkerId, Date.now(), 90_000)
               if (!claimed) continue
               const payload = JSON.parse(deliveryJob.payload_json) as ArtifactJobPayload
               const deliveryActor = { ...payload.actor, runId: deliveryJob.id }
