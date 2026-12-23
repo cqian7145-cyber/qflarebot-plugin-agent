@@ -204,7 +204,7 @@ export function createArtifactTools(options: CreateArtifactToolsOptions): Regist
               deliver,
               ...(caption ? { caption } : {}),
               actor,
-            })
+            }, { idempotencyKey: `${context.runId}:${context.stepId}:${context.toolCallId}` })
             context.logger.info('artifact.create 已加入异步任务队列', { jobId: queued.jobId, format: formatRaw })
             return {
               status: 'success',
@@ -212,9 +212,11 @@ export function createArtifactTools(options: CreateArtifactToolsOptions): Regist
                 jobId: queued.jobId,
                 status: queued.status,
                 format: formatRaw,
-                filename: filename ?? null,
-                message: '文件生成任务已排队，后台完成后将发送结果。',
-                queued: true,
+                filename: queued.filename ?? filename ?? null,
+                artifactId: queued.artifactId,
+                deduplicated: queued.deduplicated,
+                message: queued.status === 'completed' ? '该工具调用已完成，返回原有生成结果。' : '文件生成任务已登记，后台完成后将发送结果。',
+                queued: queued.status === 'queued' || queued.status === 'running' || queued.status === 'retry_wait',
               },
             }
           }
