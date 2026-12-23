@@ -539,26 +539,6 @@ export class ArtifactMetadataStore {
     return record
   }
 
-  /**
-   * 更新文件元数据（必须验证文件归属，不能仅凭 artifactId 修改其他用户的数据）。
-   */
-  async updateArtifact(
-    artifactId: string,
-    actorUserId: string,
-    updates: Pick<ArtifactRecord, 'metadata' | 'updatedAt'>,
-  ): Promise<void> {
-    await this.requireOwnedArtifact(artifactId, actorUserId)
-    await this.db.run(
-      `UPDATE {artifacts}
-       SET metadata_json = ?, updated_at = ?
-       WHERE id = ? AND user_id = ? AND status != 'deleted'`,
-      JSON.stringify(updates.metadata),
-      updates.updatedAt,
-      artifactId,
-      actorUserId,
-    )
-  }
-
   async getArtifact(
     artifactId: string,
     actorUserId: string,
@@ -622,6 +602,30 @@ export class ArtifactMetadataStore {
       artifactId,
     )
     return rows.map(toVersionRecord)
+  }
+
+  /**
+   * 更新文件元数据（先校验归属）；用于持久化 Delivery Engine 的远端映射信息。
+   */
+  async updateArtifact(
+    artifactId: string,
+    actorUserId: string,
+    patch: { metadata?: Record<string, string | number | boolean>; updatedAt?: number },
+    isBotAdmin = false,
+  ): Promise<ArtifactRecord> {
+    const existing = await this.requireOwnedArtifact(artifactId, actorUserId, isBotAdmin)
+    const metadata = patch.metadata ?? existing.metadata
+    const updatedAt = patch.updatedAt ?? Date.now()
+    await this.db.run(
+      `UPDATE {artifacts}
+       SET metadata_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND status != 'deleted'`,
+      JSON.stringify(metadata),
+      updatedAt,
+      artifactId,
+      existing.userId,
+    )
+    return { ...existing, metadata, updatedAt }
   }
 
   /** 获取指定版本号的记录 */
