@@ -69,7 +69,7 @@ export async function releaseSystemPromptProposal(db: PluginDB, id: string): Pro
 
 export async function markSystemPromptProposalApplied(db: PluginDB, id: string): Promise<void> {
   await db.run(
-    `UPDATE {admin_prompt_proposals} SET status = 'applied' WHERE id = ? AND status = 'pending'`,
+    `UPDATE {admin_prompt_proposals} SET status = 'applied' WHERE id = ? AND status = 'applying'`,
     id,
   )
 }
