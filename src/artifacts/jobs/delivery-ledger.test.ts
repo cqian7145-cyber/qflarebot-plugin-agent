@@ -9,20 +9,20 @@ function mockDb(changes: number) {
 describe('artifact delivery ledger', () => {
   it('atomically claims only completed jobs awaiting delivery', async () => {
     const db = mockDb(1)
-    await expect(claimArtifactDelivery(db, 'job-1', 123)).resolves.toBe(true)
-    expect(db.run).toHaveBeenCalledWith(expect.stringContaining("delivery_status IN ('pending','failed')"), 123, 'job-1')
+    await expect(claimArtifactDelivery(db, 'job-1', 'worker-a', 123, 90_000)).resolves.toBe(true)
+    expect(db.run).toHaveBeenCalledWith(expect.stringContaining("delivery_status IN ('pending','failed')"), 'worker-a', 90_123, 123, 'job-1')
   })
 
   it('does not claim a job already claimed by another worker', async () => {
     const db = mockDb(0)
-    await expect(claimArtifactDelivery(db, 'job-1', 123)).resolves.toBe(false)
+    await expect(claimArtifactDelivery(db, 'job-1', 'worker-b', 123, 90_000)).resolves.toBe(false)
   })
 
   it('records delivery success without changing generation status', async () => {
     const db = mockDb(1)
     await expect(finishArtifactDelivery(db, 'job-1', { ok: true }, 456)).resolves.toBe(true)
     const call = db.run.mock.calls[0]!
-    const [sql, status, error, deliveredAt, nextRunAt] = call
+    const [sql, status, error, deliveredAt, , nextRunAt] = call
     expect(sql).toContain("status='completed' AND delivery_status='sending'")
     expect(status).toBe('delivered')
     expect(error).toBeNull()
@@ -34,7 +34,7 @@ describe('artifact delivery ledger', () => {
     const db = mockDb(1)
     await finishArtifactDelivery(db, 'job-1', { ok: false, error: 'QQ timeout' }, 456)
     const call = db.run.mock.calls[0]!
-    const [, status, error, deliveredAt, nextRunAt] = call
+    const [, status, error, deliveredAt, , nextRunAt] = call
     expect(status).toBe('failed')
     expect(error).toBe('QQ timeout')
     expect(deliveredAt).toBeNull()
@@ -45,8 +45,10 @@ describe('artifact delivery ledger', () => {
     await expect(recoverStaleArtifactDeliveries(db, 300_000, 120_000, 25)).resolves.toBe(2)
     const call = db.run.mock.calls[0]!
     expect(call[0]).toContain("delivery_status='sending'")
+    expect(call[0]).toContain('delivery_lease_expires_at<=?')
+    expect(call[0]).toContain('delivery_lease_owner=NULL')
     expect(call[0]).toContain("status='completed'")
-    expect(call.slice(1)).toEqual([300_000, 300_000, 180_000, 25])
+    expect(call.slice(1)).toEqual([300_000, 300_000, 300_000, 25])
   })
 
   it('excludes jobs whose delivery retry budget is exhausted', async () => {
