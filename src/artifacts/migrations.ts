@@ -96,6 +96,7 @@ export const ARTIFACT_UP_STATEMENTS: readonly string[] = [
      delivery_status TEXT NOT NULL DEFAULT 'pending',
      delivery_error TEXT,
      delivery_attempt INTEGER NOT NULL DEFAULT 0,
+     delivery_max_attempts INTEGER NOT NULL DEFAULT 5,
      delivered_at INTEGER,
      attempt INTEGER NOT NULL DEFAULT 0,
      max_attempts INTEGER NOT NULL DEFAULT 3,
