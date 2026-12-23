@@ -63,7 +63,6 @@ try {
     updated_at INTEGER NOT NULL,
     next_run_at INTEGER NOT NULL
   ) WITHOUT ROWID`)
-  created = true
 
   const now = Date.now()
   const payload = ['job-stable-invocation', 'test-user', 'test-conversation', 'sha256:fixture', 'queued', 0, 3, now, now, now]
@@ -105,7 +104,7 @@ try {
   }
   if (winners[0].attempt !== 1) throw new Error(`Unexpected claim attempt counter: ${winners[0].attempt}`)
 
-  const final = await query(`SELECT status, attempt, lease_owner FROM "${table}" WHERE id=?`, ['job-stable-invocation'])
+  const final = await query(`SELECT status, stage, attempt, lease_owner FROM "${table}" WHERE id=?`, ['job-stable-invocation'])
   if (final.results?.[0]?.status !== 'running' || final.results[0].stage !== 'generating' || final.results[0].attempt !== 1) {
     throw new Error('D1 claim state did not persist as expected')
   }
