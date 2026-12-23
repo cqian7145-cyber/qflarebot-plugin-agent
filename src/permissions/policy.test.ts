@@ -64,6 +64,7 @@ describe('resolveDefaultPolicy（照搬原文的角色基线）', () => {
       expect(policy.maxLevel).toBe(4)
       expect(policy.scopes).toContain('http:request')
       expect(policy.scopes).toContain('schedule:write')
+      expect(policy.scopes).toContain('message:send')
     }
   })
 
@@ -101,6 +102,18 @@ describe('resolveDefaultPolicy（照搬原文的角色基线）', () => {
     const policy = resolveDefaultPolicy(context({ actorRole: 'unknown', scene: 'guild_dm' }))
     expect(policy.maxLevel).toBe(3)
     expect(policy.scopes).toContain('schedule:write')
+  })
+
+  it('经过 Owner 双重验证后，Owner 私聊获得 level 4 和 message:send', async () => {
+    const policy = resolveDefaultPolicy(context({ actorRole: 'owner', scene: 'c2c' }))
+    expect(policy.maxLevel).toBe(4)
+    expect(policy.scopes).toContain('message:send')
+
+    const check = await checkToolPolicy(
+      context({ actorRole: 'owner', scene: 'c2c' }),
+      { level: 4, scopes: ['message:send'] },
+    )
+    expect(check.allowed).toBe(true)
   })
 
   it('单聊基线能真的把「提醒我」建出来（级别与 scope 都够）', async () => {
