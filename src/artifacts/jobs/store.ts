@@ -6,7 +6,7 @@ export async function ensureArtifactJobSchema(db: PluginDB): Promise<void> {
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL, user_conversation TEXT NOT NULL,
     status TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL,
     artifact_id TEXT, filename TEXT, error_message TEXT, delivery_status TEXT NOT NULL DEFAULT 'pending',
-    delivery_error TEXT, delivery_attempt INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER,
+    delivery_error TEXT, delivery_attempt INTEGER NOT NULL DEFAULT 0, delivery_max_attempts INTEGER NOT NULL DEFAULT 5, delivered_at INTEGER,
     attempt INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3, lease_owner TEXT, lease_expires_at INTEGER,
     progress INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
@@ -39,12 +39,12 @@ export async function updateArtifactJob(db:PluginDB,id:string,patch:{status?:Art
 export async function listDueArtifactDeliveries(db:PluginDB,now=Date.now(),limit=10):Promise<ArtifactJobRecord[]>{
  return db.all<ArtifactJobRecord>(`SELECT * FROM {artifact_async_jobs}
   WHERE status='completed' AND delivery_status IN ('pending','failed')
-  AND next_run_at<=? ORDER BY updated_at LIMIT ?`,now,Math.max(1,Math.min(50,limit)))
+  AND delivery_attempt<delivery_max_attempts AND next_run_at<=? ORDER BY updated_at LIMIT ?`,now,Math.max(1,Math.min(50,limit)))
 }
 /** Reclaim abandoned sending attempts. A prior send may have reached QQ; retry is at-least-once. */
 export async function recoverStaleArtifactDeliveries(db:PluginDB,now=Date.now(),staleMs=120_000,limit=25):Promise<number>{
  const result=await db.run(`UPDATE {artifact_async_jobs}
-  SET delivery_status='failed',delivery_error='Delivery worker lease expired; outcome may be unknown',updated_at=?,next_run_at=?
+  SET delivery_status=CASE WHEN delivery_attempt>=delivery_max_attempts THEN 'failed' ELSE 'failed' END,delivery_error='Delivery worker lease expired; outcome may be unknown',updated_at=?,next_run_at=?
   WHERE id IN (SELECT id FROM {artifact_async_jobs} WHERE status='completed' AND delivery_status='sending' AND updated_at<=? ORDER BY updated_at LIMIT ?)`,
   now,now,now-staleMs,Math.max(1,Math.min(100,limit)))
  return result.changes
@@ -53,7 +53,7 @@ export async function recoverStaleArtifactDeliveries(db:PluginDB,now=Date.now(),
 export async function claimArtifactDelivery(db:PluginDB,id:string,now=Date.now()):Promise<boolean>{
  const result=await db.run(`UPDATE {artifact_async_jobs}
    SET delivery_status='sending',delivery_attempt=delivery_attempt+1,delivery_error=NULL,updated_at=?
-   WHERE id=? AND status='completed' AND delivery_status IN ('pending','failed')`,now,id)
+   WHERE id=? AND status='completed' AND delivery_status IN ('pending','failed') AND delivery_attempt<delivery_max_attempts`,now,id)
  return result.changes>0
 }
 /** Persist the outcome independently; never changes generation status or triggers Provider regeneration. */
