@@ -10,6 +10,8 @@ setupIntegrationTests()
 const imageUrl = 'https://example.com/quoted.png?signature=temporary'
 const quoted = (content = '原消息说明') => ({
   message_type: 103,
+  // A real QQ quote carries an explicit reference identifier; msg_idx alone is not present on every payload.
+  message_reference: { message_id: 'REFIDX_quoted' },
   msg_elements: [{ content, attachments: [{ url: imageUrl, content_type: 'image/png' }] }],
 })
 
