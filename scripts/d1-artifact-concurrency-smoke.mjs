@@ -45,8 +45,9 @@ async function query(sql, params = []) {
   return body.result?.[0] ?? { meta: { changes: 0 }, results: [] }
 }
 
-let created = true
+let createAttempted = false
 try {
+  createAttempted = true
   await query(`CREATE TABLE "${table}" (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -114,7 +115,10 @@ try {
     persistedAttempt: final.results[0].attempt,
   }, null, 2))
 } finally {
-  if (created) {
-    await query(`DROP TABLE IF EXISTS "${table}"`)
+  if (createAttempted) {
+    await query(`DROP TABLE IF EXISTS "${table}"`).catch((error) => {
+      console.error('D1 smoke-test cleanup failed; inspect the dedicated test database:', String(error))
+      process.exitCode = 1
+    })
   }
 }
