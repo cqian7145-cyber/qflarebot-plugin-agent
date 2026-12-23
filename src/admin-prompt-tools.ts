@@ -63,7 +63,7 @@ export async function claimSystemPromptProposal(db: PluginDB, id: string, actorI
   const result = await db.run(
     `UPDATE {admin_prompt_proposals}
      SET status = 'applying'
-     WHERE id = ? AND created_by = ? AND status = 'pending'`,
+     WHERE id = ? AND created_by = ? AND status IN ('pending', 'applying')`,
     id,
     actorId,
   )
