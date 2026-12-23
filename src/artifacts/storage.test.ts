@@ -78,6 +78,33 @@ describe('ArtifactStorage immutable key ledger', () => {
     await expect(storage.putBinary({ r2Key: 'artifacts/u1/a2/v1/file.pdf', bytes, contentType: 'application/test' })).resolves.toMatchObject({ byteSize: bytes.byteLength })
   })
 
+  it('recovers the reserved bytes after an interrupted metadata commit', async () => {
+    const db = makeDb()
+    const bucket = memoryR2()
+    const storage = new ArtifactStorage({ db: db.db, r2: bucket.r2 })
+    const bytes = new TextEncoder().encode('already uploaded before D1 commit')
+    const saved = await storage.putBinary({ r2Key: 'artifacts/u1/recovery/v1/report.pdf', bytes, contentType: 'application/test' })
+
+    const recovered = await storage.getReservedBinary(saved.r2Key, 'application/test')
+    expect(recovered?.checksum).toBe(saved.checksum)
+    expect(recovered?.bytes).toEqual(bytes)
+  })
+
+  it('releases an immutable reservation only after the R2 object is confirmed deleted', async () => {
+    const db = makeDb()
+    const bucket = memoryR2()
+    const storage = new ArtifactStorage({ db: db.db, r2: bucket.r2 })
+    const key = 'artifacts/u1/release/v1/report.docx'
+    await storage.putBinary({ r2Key: key, bytes: new TextEncoder().encode('old bytes'), contentType: 'application/test' })
+
+    await storage.deleteBinary(key)
+    await expect(storage.putBinary({
+      r2Key: key,
+      bytes: new TextEncoder().encode('replacement bytes'),
+      contentType: 'application/test',
+    })).resolves.toMatchObject({ r2Key: key })
+  })
+
   it('serializes competing different payloads for the same key through D1', async () => {
     const db = makeDb()
     const bucket = memoryR2()
