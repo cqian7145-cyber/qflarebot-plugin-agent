@@ -690,8 +690,21 @@ export default definePlugin<AgentConfig>({
                           return sent.ok
                         },
                       })
-                      if (!delivered.ok) throw new Error(delivered.errorMessage ?? '文件已生成，但 QQ 交付失败')
-                      ctx.logger.info('Artifact Job QQ 文件交付成功', { jobId: job.id, artifactId: outcome.artifact.id, skippedDuplicate: delivered.skippedDuplicate ?? false })
+                      if (!delivered.ok) {
+                        const reason = delivered.errorMessage ?? '未知交付错误'
+                        ctx.logger.warn('Artifact Job 文件已生成但 QQ 交付失败', { jobId: job.id, reason })
+                        await ctx.api.sendMessage(
+                          { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
+                          `文件已生成：${outcome.artifact.filename}，但 QQ 交付失败：${reason}。任务编号：${job.id}`,
+                        ).catch(error => ctx.logger.warn('Artifact Job 交付失败通知发送失败', { jobId: job.id, error: String(error) }))
+                      } else {
+                        ctx.logger.info('Artifact Job QQ 文件交付成功', { jobId: job.id, artifactId: outcome.artifact.id, skippedDuplicate: delivered.skippedDuplicate ?? false })
+                      }
+                    } else {
+                      await ctx.api.sendMessage(
+                        { scene: actor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: actor.targetId },
+                        `文件已生成并保存：${outcome.artifact.filename}。任务编号：${job.id}`,
+                      )
                     }
                     return { artifactId: outcome.artifact.id, filename: outcome.artifact.filename }
                   },
