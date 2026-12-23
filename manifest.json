@@ -258,6 +258,12 @@
         "description": "留空则用内置的默认人格",
         "default": "你是一个运行在 QQ 上的助手。回答要简洁，能一句话说清就不要展开。\n你不确定的事情要直说，不要编造。\n你能调用工具时优先用工具拿事实，不要凭记忆猜。"
       },
+      "owner_user_id": {
+        "type": "string",
+        "title": "Owner QQ OpenID",
+        "description": "最高管理员的 QQ OpenID。必须同时配置在宿主 Bot Admin 白名单；留空时禁用 Owner 专属能力。",
+        "default": ""
+      },
       "max_model_steps": {
         "type": "integer",
         "title": "单次最多模型步数",
@@ -484,12 +490,6 @@
         "type": "string",
         "title": "内容安全关键词",
         "description": "命中即拒绝、不发模型（逗号分隔）。留空 = 关闭。零外部依赖，只做纯文本匹配",
-        "default": ""
-      },
-      "owner_user_id": {
-        "type": "string",
-        "title": "Owner QQ OpenID",
-        "description": "最高管理员的 QQ OpenID。必须同时配置在宿主 Bot Admin 白名单；留空时禁用 Owner 专属能力。",
         "default": ""
       }
     }
