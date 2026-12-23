@@ -49,6 +49,24 @@ export async function getSystemPromptProposal(db: PluginDB, id: string): Promise
   )
 }
 
+export async function claimSystemPromptProposal(db: PluginDB, id: string, actorId: string): Promise<boolean> {
+  const result = await db.run(
+    `UPDATE {admin_prompt_proposals}
+     SET status = 'applying'
+     WHERE id = ? AND created_by = ? AND status = 'pending'`,
+    id,
+    actorId,
+  )
+  return result.changes > 0
+}
+
+export async function releaseSystemPromptProposal(db: PluginDB, id: string): Promise<void> {
+  await db.run(
+    `UPDATE {admin_prompt_proposals} SET status = 'pending' WHERE id = ? AND status = 'applying'`,
+    id,
+  )
+}
+
 export async function markSystemPromptProposalApplied(db: PluginDB, id: string): Promise<void> {
   await db.run(
     `UPDATE {admin_prompt_proposals} SET status = 'applied' WHERE id = ? AND status = 'pending'`,
