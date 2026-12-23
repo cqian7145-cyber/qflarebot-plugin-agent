@@ -101,3 +101,8 @@ export async function activateSystemPromptVersion(
   )
   return row
 }
+
+/** 删除 D1 覆盖指针，回退到插件配置中的 system_prompt；历史版本保留。 */
+export async function resetSystemPromptOverride(db: PluginDB): Promise<void> {
+  await db.run(`DELETE FROM {admin_prompt_state} WHERE key = 'system_prompt'`)
+}
