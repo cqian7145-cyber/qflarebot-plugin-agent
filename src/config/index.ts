@@ -68,6 +68,9 @@ export interface AgentConfig {
   /** 系统提示词。留空时用内置的默认人格 */
   system_prompt: string
 
+  /** 最高管理员 QQ OpenID；必须同时出现在宿主 Bot Admin 白名单中 */
+  owner_user_id: string
+
   /**
    * 人格（AstrBot 的 persona）。
    *
@@ -244,6 +247,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
 export const defaultConfig: AgentConfig = {
   model: 'chat',
   system_prompt: DEFAULT_SYSTEM_PROMPT,
+  owner_user_id: '',
   personas: [],
   default_persona: '',
   wake_prefix: '/',
@@ -288,6 +292,12 @@ export const configSchema = {
       title: '系统提示词',
       description: '留空则用内置的默认人格',
       default: DEFAULT_SYSTEM_PROMPT,
+    },
+    owner_user_id: {
+      type: 'string',
+      title: 'Owner QQ OpenID',
+      description: '最高管理员的 QQ OpenID。必须同时配置在宿主 Bot Admin 白名单；留空时禁用 Owner 专属能力。',
+      default: '',
     },
     max_model_steps: {
       type: 'integer',
