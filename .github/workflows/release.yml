@@ -2,6 +2,10 @@ name: Release
 
 on:
   push:
+    branches:
+      - feat/xiaoman-harness
+    paths:
+      - .github/workflows/release.yml
     tags:
       - 'v*'
 
@@ -49,10 +53,19 @@ jobs:
         working-directory: plugin
         run: npm ci
 
-      - name: Verify tag matches package version
+      - name: Resolve release tag
         working-directory: plugin
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          EVENT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          RELEASE_TAG="$EVENT_TAG"
+          if [ -z "$RELEASE_TAG" ]; then
+            RELEASE_TAG="v$(node -p "require('./package.json').version")"
+          fi
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+
+      - name: Verify tag matches package version
+        working-directory: plugin
         run: |
           VERSION="v$(node -p "require('./package.json').version")"
           if [ "$RELEASE_TAG" != "$VERSION" ]; then
@@ -91,8 +104,6 @@ jobs:
 
       - name: Package installable build output
         working-directory: plugin
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           ASSET="qflarebot-plugin-agent-${RELEASE_TAG}.zip"
           test -d dist
@@ -103,7 +114,6 @@ jobs:
         working-directory: plugin
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "Release $RELEASE_TAG already exists; uploading/replacing the build asset."
