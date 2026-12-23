@@ -87,6 +87,7 @@ export const ARTIFACT_UP_STATEMENTS: readonly string[] = [
      id TEXT PRIMARY KEY,
      user_id TEXT NOT NULL,
      user_conversation TEXT NOT NULL,
+     request_hash TEXT NOT NULL DEFAULT '',
      status TEXT NOT NULL,
      stage TEXT NOT NULL DEFAULT 'queued',
      payload_json TEXT NOT NULL,
