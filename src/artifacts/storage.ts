@@ -52,6 +52,41 @@ export class ArtifactStorage {
     return this.r2 !== undefined
   }
 
+  private async reserveImmutableKey(input: {
+    r2Key: string
+    checksum: string
+    byteSize: number
+    contentType: string
+  }): Promise<void> {
+    if (!this.db) {
+      throw new Error('Immutable artifact writes require D1 ledger storage; refusing an unguarded R2 write')
+    }
+    await this.db.exec(`CREATE TABLE IF NOT EXISTS {artifact_storage_writes} (
+      r2_key TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      content_type TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) WITHOUT ROWID`)
+    await this.db.run(`INSERT INTO {artifact_storage_writes}
+      (r2_key,checksum,byte_size,content_type,created_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(r2_key) DO NOTHING`,
+      input.r2Key, input.checksum, input.byteSize, input.contentType, Date.now())
+    const reserved = await this.db.first<{
+      checksum: string
+      byte_size: number
+      content_type: string
+    }>('SELECT checksum,byte_size,content_type FROM {artifact_storage_writes} WHERE r2_key=?', input.r2Key)
+    if (!reserved) throw new Error('Artifact immutable write reservation was not visible after insert')
+    if (
+      reserved.checksum !== input.checksum ||
+      reserved.byte_size !== input.byteSize ||
+      reserved.content_type !== input.contentType
+    ) {
+      throw new ArtifactImmutableKeyConflictError(input.r2Key)
+    }
+  }
+
   /**
    * 写入二进制内容至 R2（或本地内联回退），返回字节数与 SHA-256 校验和。
    */
