@@ -54,6 +54,7 @@ try {
     user_conversation TEXT NOT NULL,
     request_hash TEXT NOT NULL,
     status TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'queued',
     attempt INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
     lease_owner TEXT,
@@ -79,15 +80,19 @@ try {
   if (rows.results?.length !== 1 || rows.results[0].request_hash !== 'sha256:fixture') {
     throw new Error('Generation ledger insert/readback invariant failed')
   }
+  const conflictingReplay = await query(insertSql, [...payload.slice(0, 3), 'sha256:different-payload', ...payload.slice(4)])
+  if ((conflictingReplay.meta?.changes ?? 0) !== 0) throw new Error('A conflicting invocation unexpectedly replaced the ledger row')
+  const afterConflict = await query(`SELECT request_hash FROM "${table}" WHERE id=?`, ['job-stable-invocation'])
+  if (afterConflict.results?.[0]?.request_hash !== 'sha256:fixture') throw new Error('A conflicting replay changed the stored request digest')
 
   const claimSql = `UPDATE "${table}"
-    SET status='running', lease_owner=?, lease_expires_at=?, attempt=attempt+1, updated_at=?
+    SET status='running', stage='generating', lease_owner=?, lease_expires_at=?, attempt=attempt+1, updated_at=?
     WHERE id=(SELECT id FROM "${table}"
       WHERE status IN ('queued','retry_wait') AND next_run_at<=?
         AND (lease_expires_at IS NULL OR lease_expires_at<=?)
       ORDER BY created_at LIMIT 1)
       AND status IN ('queued','retry_wait')
-    RETURNING id, lease_owner, attempt`
+    RETURNING id, status, stage, lease_owner, attempt`
 
   const claims = await Promise.all(
     Array.from({ length: 16 }, (_, index) =>
@@ -101,7 +106,7 @@ try {
   if (winners[0].attempt !== 1) throw new Error(`Unexpected claim attempt counter: ${winners[0].attempt}`)
 
   const final = await query(`SELECT status, attempt, lease_owner FROM "${table}" WHERE id=?`, ['job-stable-invocation'])
-  if (final.results?.[0]?.status !== 'running' || final.results[0].attempt !== 1) {
+  if (final.results?.[0]?.status !== 'running' || final.results[0].stage !== 'generating' || final.results[0].attempt !== 1) {
     throw new Error('D1 claim state did not persist as expected')
   }
 
