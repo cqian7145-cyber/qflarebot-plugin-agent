@@ -61,6 +61,8 @@ import {
   type DeliveryMode,
 } from '../artifacts/index.js'
 import { buildFragmentBlock, listActiveFragments } from '../prompt-fragments.js'
+import { getActiveSystemPrompt } from '../admin-prompt-store.js'
+import { buildVerifiedOwnerInstruction, isVerifiedOwner } from '../owner-authority.js'
 import { loadFrameworkTools } from './plugin-tool-adapter.js'
 import { createMemoryEngineFromContext, type MemoryEngine } from '../memory/engine.js'
 import { createMemoryTools } from '../memory/tools.js'
@@ -411,6 +413,22 @@ async function runLoopOnce(input: {
       ? undefined
       : buildFragmentBlock(await listActiveFragments(ctx.db).catch(() => []))
 
+    // Owner 身份只由平台 userId + 显式 Owner 配置 + 宿主 Bot Admin 白名单共同确认。
+    // 这段提示词只帮助模型理解当前说话人的角色；任何写操作仍由后端重新授权。
+    const ownerInstruction =
+      !hasCheckpointMessages && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
+        ? buildVerifiedOwnerInstruction()
+        : undefined
+
+    // D1 中激活的系统提示词覆盖面板静态配置。查询失败时安全回退，不中断普通聊天。
+    // 检查点继续沿用原始 messages，避免任务恢复时中途更换系统规则。
+    const activeSystemPrompt = hasCheckpointMessages
+      ? undefined
+      : await getActiveSystemPrompt(ctx.db).catch((error) => {
+          logger.warn('读取动态系统提示词失败，回退插件配置', { error: String(error) })
+          return null
+        })
+
     // 长期记忆上下文：仅在首次装配消息时按当前说话人与会话作用域做混合检索，
     // 作为 `<long_term_memory>` 注入本轮 user 消息，不污染 system 前缀缓存、不写进历史行。
     let memoryContext: string | undefined
@@ -445,14 +463,18 @@ async function runLoopOnce(input: {
       }
     }
 
+    const promptExtensions = [
+      ...(fragmentBlock ? [fragmentBlock] : []),
+      ...(ownerInstruction ? [ownerInstruction] : []),
+    ]
     const messages = input.checkpoint?.messages ?? buildMessages(effectiveMessage, history, {
-      systemPrompt: config.system_prompt,
+      systemPrompt: activeSystemPrompt?.content ?? config.system_prompt,
       ...(persona.prompt ? { personaPrompt: persona.prompt } : {}),
       timezone: config.timezone,
       historyLimit: config.history_limit,
       supportsVision: modelInfo?.capabilities.includes('image') ?? false,
       toolNames: registry.list().map((tool) => tool.definition.name),
-      ...(fragmentBlock ? { pluginPrompts: [fragmentBlock] } : {}),
+      ...(promptExtensions.length ? { pluginPrompts: promptExtensions } : {}),
       exposeSenderId: config.expose_sender_id,
       exposeDatetime: config.expose_datetime,
       ...(persona.beginDialogs.length ? { beginDialogs: persona.beginDialogs } : {}),
