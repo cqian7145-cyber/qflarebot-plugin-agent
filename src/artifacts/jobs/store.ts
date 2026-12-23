@@ -36,6 +36,19 @@ export async function updateArtifactJob(db:PluginDB,id:string,patch:{status?:Art
  const result=await db.run(`UPDATE {artifact_async_jobs} SET ${sets.join(', ')} WHERE id = ?`,...values)
  return result.changes>0
 }
+export async function listDueArtifactDeliveries(db:PluginDB,now=Date.now(),limit=10):Promise<ArtifactJobRecord[]>{
+ return db.all<ArtifactJobRecord>(`SELECT * FROM {artifact_async_jobs}
+  WHERE status='completed' AND delivery_status IN ('pending','failed')
+  AND next_run_at<=? ORDER BY updated_at LIMIT ?`,now,Math.max(1,Math.min(50,limit)))
+}
+/** Reclaim abandoned sending attempts. A prior send may have reached QQ; retry is at-least-once. */
+export async function recoverStaleArtifactDeliveries(db:PluginDB,now=Date.now(),staleMs=120_000,limit=25):Promise<number>{
+ const result=await db.run(`UPDATE {artifact_async_jobs}
+  SET delivery_status='failed',delivery_error='Delivery worker lease expired; outcome may be unknown',updated_at=?,next_run_at=?
+  WHERE id IN (SELECT id FROM {artifact_async_jobs} WHERE status='completed' AND delivery_status='sending' AND updated_at<=? ORDER BY updated_at LIMIT ?)`,
+  now,now,now-staleMs,Math.max(1,Math.min(100,limit)))
+ return result.changes
+}
 /** Atomically reserve a delivery attempt; only generated jobs with pending/failed delivery can be claimed. */
 export async function claimArtifactDelivery(db:PluginDB,id:string,now=Date.now()):Promise<boolean>{
  const result=await db.run(`UPDATE {artifact_async_jobs}
