@@ -10,6 +10,8 @@ setupIntegrationTests()
 const imageUrl = 'https://example.com/quoted.png?signature=temporary'
 const quoted = (content = '原消息说明') => ({
   message_type: 103,
+  // QQ 引用消息必须带显式引用标识；群聊推送通常以 REFIDX_ 形式提供。
+  message_reference: { message_id: 'REFIDX_quoted' },
   msg_elements: [{ content, attachments: [{ url: imageUrl, content_type: 'image/png' }] }],
 })
 
