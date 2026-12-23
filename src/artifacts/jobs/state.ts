@@ -1,4 +1,5 @@
 /** Durable Artifact Job state machine. */
+import type { ArtifactActor } from '../types.js'
 export const ARTIFACT_JOB_STATUSES = ['queued','running','validating','storing','delivering','retry_wait','completed','failed','cancelled'] as const
 export type ArtifactJobStatus = typeof ARTIFACT_JOB_STATUSES[number]
 export type ArtifactJobStage = 'queued'|'generating'|'validating'|'storing'|'delivering'|'completed'|'failed'
@@ -8,7 +9,7 @@ export interface ArtifactJobPayload {
   spec: unknown
   deliver: boolean
   caption?: string
-  actor: { userId: string; conversationId: string; scene: string; targetId: string; runId: string; isBotAdmin: boolean }
+  actor: ArtifactActor
 }
 export interface ArtifactJobRecord {
   id: string; user_id: string; user_conversation: string; status: ArtifactJobStatus
