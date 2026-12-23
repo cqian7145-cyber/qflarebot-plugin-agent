@@ -1,6 +1,6 @@
 # Xiaoman Artifact Reliability Hardening Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Make asynchronous artifact generation, persistence, delivery, and packaging safe under retries and concurrent Cloudflare Workers, with verifiable format-level recovery and a reproducible plugin build.
 
@@ -49,11 +49,11 @@
 - Persist a payload digest. Reuse with the same digest returns the existing job; reuse with a different digest or different owner/conversation fails closed.
 - Insert with conflict-safe SQL and read-after-write verification; do not swallow unrelated D1 errors.
 
-- [ ] Write tests for duplicate enqueue, changed-payload conflict, owner/conversation mismatch, and replay of a completed job.
-- [ ] Run the targeted Vitest tests and confirm each new test fails for the expected reason.
-- [ ] Implement stable ID derivation and conflict-safe enqueue.
-- [ ] Verify retrying the same invocation returns the same job ID and does not insert another row.
-- [ ] Run typecheck and all artifact job tests.
+- [x] Write tests for duplicate enqueue, changed-payload conflict, owner/conversation mismatch, and replay of a completed job.
+- [x] Run the targeted Vitest tests and confirm each new test fails for the expected reason.
+- [x] Implement stable ID derivation and conflict-safe enqueue.
+- [x] Verify retrying the same invocation returns the same job ID and does not insert another row.
+- [x] Run typecheck and all artifact job tests.
 
 ### Task 2: Real Cloudflare D1 Concurrency Acceptance
 
@@ -70,10 +70,10 @@
 - The workflow is manual/opt-in and must fail loudly when credentials are absent. Never point it at the production D1 database.
 - This remote smoke test verifies D1's real atomic claim semantics; it does not replace Worker binding integration tests.
 
-- [ ] Add a smoke-test assertion contract and local fixture validation.
-- [ ] Verify missing credentials fail before any API call.
-- [ ] Verify cleanup executes after both success and failure.
-- [ ] Run only when a dedicated non-production D1 test database is configured; record run URL and result.
+- [x] Add a smoke-test assertion contract and local fixture validation.
+- [x] Verify missing credentials fail before any API call.
+- [x] Verify cleanup executes after both success and failure.
+- [x] Run only when a dedicated non-production D1 test database is configured; record run URL and result.
 
 ### Task 3: R2 Immutable Write Protection
 
@@ -88,10 +88,10 @@
 - Read back any existing R2 object and verify bytes before accepting it. Recover reserved objects after interrupted D1 commits; release reservations only after deletion is confirmed.
 - This protects writers that use the plugin's D1 ledger. External writers that bypass it remain outside this guarantee.
 
-- [ ] Add tests for first write, identical retry, conflicting bytes, and read-after-write checksum validation.
-- [ ] Confirm the tests fail against unconditional overwrite behavior.
-- [ ] Implement D1-ledger-backed immutable writes using the actual `ScopedR2` contract.
-- [ ] Run storage and ArtifactService tests.
+- [x] Add tests for first write, identical retry, conflicting bytes, and read-after-write checksum validation.
+- [x] Confirm the tests fail against unconditional overwrite behavior.
+- [x] Implement D1-ledger-backed immutable writes using the actual `ScopedR2` contract.
+- [x] Run storage and ArtifactService tests.
 
 ### Task 4: Four-Format Fault Injection and Recovery
 
@@ -107,10 +107,10 @@
 - Delivery failure must be retried from the persisted artifact; Provider invocation count remains one.
 - Avoid asserting only mock calls when persisted state or bytes can be inspected.
 
-- [ ] Add one failing test per format for recoverable storage/commit failure.
-- [ ] Add a cross-format delivery-failure test proving no regeneration.
-- [ ] Implement only the missing recovery behavior exposed by those tests.
-- [ ] Run focused tests, full `npm test`, and integration suite.
+- [x] Add one failing test per format for recoverable storage/commit failure.
+- [x] Add a cross-format delivery-failure test proving no regeneration.
+- [x] Implement only the missing recovery behavior exposed by those tests.
+- [x] Run focused tests, full `npm test`, and integration suite.
 
 ### Task 5: Manifest Source/Artifact Parity
 
@@ -125,9 +125,9 @@
 - CI must run `npm run sync` (which runs `qqbot-plugin build` and copies `dist/manifest.json`) and fail if the committed root manifest differs.
 - Do not hand-edit generated manifest fields to silence a mismatch.
 
-- [ ] Add a behavior-level regression test for any uncovered manifest field.
-- [ ] Run manifest test and inspect the actual generated diff.
-- [ ] Update committed manifest only from the actual CLI-generated output.
+- [x] Add a behavior-level regression test for any uncovered manifest field.
+- [x] Run manifest test and inspect the actual generated diff.
+- [x] Update committed manifest only from the actual CLI-generated output.
 
 ### Task 6: Final Build and Branch Acceptance
 
@@ -142,10 +142,10 @@
 - Inspect CI logs and artifact output; report which checks ran locally, in CI, and against real Cloudflare D1 separately.
 - Open a draft PR only after the branch checks pass. Do not merge or deploy.
 
-- [ ] Run all checks through GitHub Actions.
-- [ ] Confirm every job is green and inspect failure logs if not.
-- [ ] Review the complete diff for secrets, tenant isolation, SQL parameter arity, retry semantics, and generated manifest drift.
-- [ ] Open a draft PR with explicit verification evidence and outstanding limitations.
+- [x] Run all checks through GitHub Actions.
+- [x] Confirm every job is green and inspect failure logs if not.
+- [x] Review the complete diff for secrets, tenant isolation, SQL parameter arity, retry semantics, and generated manifest drift.
+- [x] Open a draft PR with explicit verification evidence and outstanding limitations.
 
 
 ## Execution Rulings
