@@ -75,6 +75,15 @@
       "name": "skill",
       "description": "查看可用技能，或激活一个技能",
       "usage": "/skill [<id> [任务]]"
+    },
+    {
+      "name": "admin",
+      "aliases": [
+        "管理",
+        "师尊管理"
+      ],
+      "description": "师尊专属全局管理入口（仅 Bot Admin 私聊）",
+      "usage": "/admin [memory|persona|prompt|tasks|tools]"
     }
   ],
   "regex": [],
@@ -475,6 +484,12 @@
         "type": "string",
         "title": "内容安全关键词",
         "description": "命中即拒绝、不发模型（逗号分隔）。留空 = 关闭。零外部依赖，只做纯文本匹配",
+        "default": ""
+      },
+      "owner_user_id": {
+        "type": "string",
+        "title": "Owner QQ OpenID",
+        "description": "最高管理员的 QQ OpenID。必须同时配置在宿主 Bot Admin 白名单；留空时禁用 Owner 专属能力。",
         "default": ""
       }
     }

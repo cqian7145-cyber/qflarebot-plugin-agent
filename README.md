@@ -74,6 +74,7 @@
 | `/help` | 列出所有指令 | 所有人 |
 | `/skill <id> [任务]` | 激活一个技能 | 所有人 |
 | `/schedule` | 管理定时任务 | 所有人 |
+| `/admin` | Owner 私聊管理入口：全局记忆、提示词、人格、任务与工具 | Bot Admin；系统提示词仅 Owner |
 
 指令和聊天互斥：命中指令的消息不会再进模型。
 
@@ -108,6 +109,7 @@
 | [配置说明](./docs/configuration.md) | 每个配置项的含义与取舍 |
 | [工具与权限](./docs/tools.md) | 工具清单、权限怎么算、安全防线 |
 | [Skills](./docs/skills.md) | 渐进披露、SKILL.md 格式 |
+| [Owner 管理与系统提示词](./docs/owner-authority.md) | Owner 身份验证、模型提案、提示词版本与回滚 |
 | [开发指南](./docs/development.md) | 架构、存储分层、加工具/配置、来源与许可 |
 | [排障](./docs/troubleshooting.md) | 症状 → 原因、日志说明、已知限制 |
 

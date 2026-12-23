@@ -344,6 +344,7 @@ export default definePlugin<AgentConfig>({
         const lines = [
           'Agent 命令：',
           '/ask <问题> — 问 Agent 一个问题',
+          '/admin [memory|persona|prompt|tasks|tools] — Owner 管理入口',
           '/reset — 清空本会话记忆（群管理员）',
           '/new — 开始新对话（群管理员）',
           '/stop — 打断正在进行的回答',
