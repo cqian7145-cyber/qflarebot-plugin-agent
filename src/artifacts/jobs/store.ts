@@ -43,7 +43,7 @@ export async function ensureArtifactJobSchema(db: PluginDB): Promise<void> {
 export async function insertArtifactJob(db: PluginDB, input: { id:string; payload:ArtifactJobPayload; now:number; maxAttempts?:number; requestHash?:string }): Promise<void> {
   await db.run(`INSERT INTO {artifact_async_jobs}
     (id,user_id,user_conversation,status,stage,payload_json,filename,attempt,max_attempts,progress,created_at,updated_at,next_run_at,request_hash)
-    VALUES (?,?,?,'queued','queued',?,?,0,?,0,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+    VALUES (?,?,?,'queued','queued',?,?,0,?,0,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
     input.id,input.payload.actor.userId,input.payload.actor.conversationId,JSON.stringify(input.payload),input.payload.filename ?? null,input.maxAttempts ?? 3,input.now,input.now,input.now,input.requestHash ?? '')
 }
 export async function getArtifactJob(db:PluginDB,id:string,userConversation:string):Promise<ArtifactJobRecord|null> {
