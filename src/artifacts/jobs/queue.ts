@@ -30,7 +30,7 @@ export async function enqueueArtifactJob(
     ? `art_${(await computeSha256Hex(utf8Encode(options.idempotencyKey))).slice(0, 48)}`
     : `art_${crypto.randomUUID().replace(/-/g, '')}`
 
-  await insertArtifactJob(db, {
+  const inserted = await insertArtifactJob(db, {
     id: jobId,
     payload,
     now: Date.now(),
@@ -60,6 +60,6 @@ export async function enqueueArtifactJob(
     status: persisted.status,
     artifactId: persisted.artifact_id,
     filename: persisted.filename,
-    deduplicated: persisted.created_at !== persisted.updated_at || persisted.attempt > 0 || persisted.status !== 'queued',
+    deduplicated: inserted === 0,
   }
 }
