@@ -4,7 +4,7 @@ import { claimArtifactJob, runOneArtifactJob } from './worker.js'
 import type { ArtifactJobRecord } from './state.js'
 
 const job = {
-  id: 'job-1', user_id: 'u1', user_conversation: 'c1', status: 'queued',
+  id: 'job-1', user_id: 'u1', user_conversation: 'c1', request_hash: '', status: 'queued',
   stage: 'queued', payload_json: JSON.stringify({ format: 'docx', spec: {}, deliver: false, actor: { userId: 'u1', conversationId: 'c1', scene: 'c2c', targetId: 'u1', runId: 'r1', isBotAdmin: false } }),
   artifact_id: null, filename: null, error_message: null, attempt: 1, max_attempts: 3,
   lease_owner: null, lease_expires_at: null, progress: 0, created_at: 1, updated_at: 1,

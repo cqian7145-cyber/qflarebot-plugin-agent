@@ -13,7 +13,7 @@ describe('artifact job schema upgrades', () => {
       .mockRejectedValueOnce(new Error('duplicate column name: delivery_max_attempts'))
       .mockResolvedValue(undefined) // indexes
     await expect(ensureArtifactJobSchema(schemaDb(exec))).resolves.toBeUndefined()
-    expect(exec).toHaveBeenCalledTimes(6)
+    expect(exec).toHaveBeenCalledTimes(7)
   })
 
   it('propagates D1 failures instead of silently continuing with an invalid schema', async () => {
