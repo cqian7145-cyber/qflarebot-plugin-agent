@@ -17,6 +17,13 @@ import { DEFAULT_MAX_ARTIFACT_BYTES, TEMP_ARTIFACT_RETENTION_MS } from './securi
 /** 未绑定 R2 时允许内联写入 D1 的单文件上限（1.5 MB 原始字节） */
 const INLINE_BLOB_LIMIT_BYTES = 1_536 * 1024
 
+export class ArtifactImmutableKeyConflictError extends Error {
+  constructor(key: string) {
+    super(`Artifact storage key is immutable and already reserved for different content: ${key}`)
+    this.name = 'ArtifactImmutableKeyConflictError'
+  }
+}
+
 export interface StoredBinaryInfo {
   r2Key: string
   byteSize: number
@@ -45,6 +52,41 @@ export class ArtifactStorage {
     return this.r2 !== undefined
   }
 
+  private async reserveImmutableKey(input: {
+    r2Key: string
+    checksum: string
+    byteSize: number
+    contentType: string
+  }): Promise<void> {
+    if (!this.db) {
+      throw new Error('Immutable artifact writes require D1 ledger storage; refusing an unguarded R2 write')
+    }
+    await this.db.exec(`CREATE TABLE IF NOT EXISTS {artifact_storage_writes} (
+      r2_key TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      content_type TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) WITHOUT ROWID`)
+    await this.db.run(`INSERT INTO {artifact_storage_writes}
+      (r2_key,checksum,byte_size,content_type,created_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(r2_key) DO NOTHING`,
+      input.r2Key, input.checksum, input.byteSize, input.contentType, Date.now())
+    const reserved = await this.db.first<{
+      checksum: string
+      byte_size: number
+      content_type: string
+    }>('SELECT checksum,byte_size,content_type FROM {artifact_storage_writes} WHERE r2_key=?', input.r2Key)
+    if (!reserved) throw new Error('Artifact immutable write reservation was not visible after insert')
+    if (
+      reserved.checksum !== input.checksum ||
+      reserved.byte_size !== input.byteSize ||
+      reserved.content_type !== input.contentType
+    ) {
+      throw new ArtifactImmutableKeyConflictError(input.r2Key)
+    }
+  }
+
   /**
    * 写入二进制内容至 R2（或本地内联回退），返回字节数与 SHA-256 校验和。
    */
@@ -64,8 +106,20 @@ export class ArtifactStorage {
     }
 
     const checksum = await computeSha256Hex(input.bytes)
+    await this.reserveImmutableKey({ r2Key: input.r2Key, checksum, byteSize: input.bytes.byteLength, contentType: input.contentType })
 
     if (this.r2) {
+      const existing = await this.r2.head(input.r2Key)
+      if (existing) {
+        const existingBuffer = await this.r2.get(input.r2Key)
+        if (!existingBuffer) throw new Error(`R2 object exists but cannot be read for immutable verification: ${input.r2Key}`)
+        const existingBytes = new Uint8Array(existingBuffer)
+        const existingChecksum = await computeSha256Hex(existingBytes)
+        if (existingChecksum !== checksum || existingBytes.byteLength !== input.bytes.byteLength) {
+          throw new ArtifactImmutableKeyConflictError(input.r2Key)
+        }
+        return { r2Key: input.r2Key, byteSize: existingBytes.byteLength, checksum: existingChecksum, backend: 'r2' }
+      }
       await this.r2.put(input.r2Key, input.bytes, {
         contentType: input.contentType,
         metadata: {
@@ -91,19 +145,21 @@ export class ArtifactStorage {
     }
 
     const encoded = uint8ToBase64(input.bytes)
+    const existing = await this.db.first<{ data_base64: string; content_type: string; byte_size: number }>(
+      'SELECT data_base64,content_type,byte_size FROM {artifact_inline_blobs} WHERE r2_key=?', input.r2Key,
+    )
+    if (existing) {
+      const existingBytes = base64ToUint8(existing.data_base64)
+      const existingChecksum = await computeSha256Hex(existingBytes)
+      if (existingChecksum !== checksum || existing.content_type !== input.contentType || existing.byte_size !== input.bytes.byteLength) {
+        throw new ArtifactImmutableKeyConflictError(input.r2Key)
+      }
+      return { r2Key: input.r2Key, byteSize: existing.byte_size, checksum: existingChecksum, backend: 'd1-inline' }
+    }
     await this.db.run(
       `INSERT INTO {artifact_inline_blobs} (r2_key, data_base64, content_type, byte_size, created_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(r2_key) DO UPDATE SET
-         data_base64 = excluded.data_base64,
-         content_type = excluded.content_type,
-         byte_size = excluded.byte_size,
-         created_at = excluded.created_at`,
-      input.r2Key,
-      encoded,
-      input.contentType,
-      input.bytes.byteLength,
-      Date.now(),
+       VALUES (?, ?, ?, ?, ?) ON CONFLICT(r2_key) DO NOTHING`,
+      input.r2Key, encoded, input.contentType, input.bytes.byteLength, Date.now(),
     )
     return {
       r2Key: input.r2Key,
@@ -111,6 +167,38 @@ export class ArtifactStorage {
       checksum,
       backend: 'd1-inline',
     }
+  }
+
+  /** Recover a previously reserved immutable object after a D1 commit interruption. */
+  async getReservedBinary(
+    r2Key: string,
+    expectedContentType: string,
+  ): Promise<{ bytes: Uint8Array; checksum: string } | null> {
+    if (!this.db) throw new Error('Artifact recovery requires the D1 immutable write ledger')
+    await this.db.exec(`CREATE TABLE IF NOT EXISTS {artifact_storage_writes} (
+      r2_key TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      content_type TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) WITHOUT ROWID`)
+    const reservation = await this.db.first<{
+      checksum: string
+      byte_size: number
+      content_type: string
+    }>('SELECT checksum,byte_size,content_type FROM {artifact_storage_writes} WHERE r2_key=?', r2Key)
+    if (!reservation) return null
+    if (reservation.content_type !== expectedContentType) {
+      throw new ArtifactImmutableKeyConflictError(r2Key)
+    }
+    const bytes = await this.getBinary(r2Key, reservation.checksum)
+    if (!bytes) {
+      throw new Error(`Artifact write reservation exists but stored bytes are missing: ${r2Key}`)
+    }
+    if (bytes.byteLength !== reservation.byte_size) {
+      throw new Error(`Artifact write reservation size mismatch: ${r2Key}`)
+    }
+    return { bytes, checksum: reservation.checksum }
   }
 
   /**
@@ -175,8 +263,16 @@ export class ArtifactStorage {
     const keys = (Array.isArray(r2KeyOrKeys) ? r2KeyOrKeys : [r2KeyOrKeys]).filter(Boolean)
     if (keys.length === 0) return
 
+    let releaseLedger = !this.r2
     if (this.r2) {
-      await this.r2.delete([...keys]).catch(() => undefined)
+      try {
+        await this.r2.delete([...keys])
+        const remaining = await Promise.all(keys.map((key) => this.r2!.head(key)))
+        releaseLedger = remaining.every((item) => item === null)
+      } catch {
+        // Keep the immutable reservation if physical deletion cannot be confirmed.
+        releaseLedger = false
+      }
     }
 
     if (this.db) {
@@ -184,6 +280,14 @@ export class ArtifactStorage {
         sql: `DELETE FROM {artifact_inline_blobs} WHERE r2_key = ?`,
         params: [k],
       }))
+      if (releaseLedger) {
+        for (const key of keys) {
+          statements.push({
+            sql: `DELETE FROM {artifact_storage_writes} WHERE r2_key = ?`,
+            params: [key],
+          })
+        }
+      }
       await this.db.batch(statements).catch(() => undefined)
     }
   }

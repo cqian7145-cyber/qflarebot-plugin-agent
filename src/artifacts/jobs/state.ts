@@ -12,7 +12,7 @@ export interface ArtifactJobPayload {
   actor: ArtifactActor
 }
 export interface ArtifactJobRecord {
-  id: string; user_id: string; user_conversation: string; status: ArtifactJobStatus
+  id: string; user_id: string; user_conversation: string; request_hash: string; status: ArtifactJobStatus
   stage: ArtifactJobStage; payload_json: string; artifact_id: string|null; filename: string|null
   error_message: string|null; attempt: number; max_attempts: number; lease_owner: string|null
   lease_expires_at: number|null; progress: number; created_at: number; updated_at: number

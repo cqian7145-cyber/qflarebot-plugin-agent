@@ -662,10 +662,10 @@ export default definePlugin<AgentConfig>({
                     const actor = payload.actor
                     let outcome
                     switch (payload.format) {
-                      case 'docx': outcome = await engine.service.create(actor, { format: 'docx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').DocxCreateSpec }); break
-                      case 'pdf': outcome = await engine.service.create(actor, { format: 'pdf', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').PdfCreateSpec }); break
-                      case 'pptx': outcome = await engine.service.create(actor, { format: 'pptx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').PptxCreateSpec }); break
-                      case 'xlsx': outcome = await engine.service.create(actor, { format: 'xlsx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').XlsxCreateSpec }); break
+                      case 'docx': outcome = await engine.service.create(actor, { format: 'docx', artifactId: job.id, ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').DocxCreateSpec }); break
+                      case 'pdf': outcome = await engine.service.create(actor, { format: 'pdf', artifactId: job.id, ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').PdfCreateSpec }); break
+                      case 'pptx': outcome = await engine.service.create(actor, { format: 'pptx', artifactId: job.id, ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').PptxCreateSpec }); break
+                      case 'xlsx': outcome = await engine.service.create(actor, { format: 'xlsx', artifactId: job.id, ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').XlsxCreateSpec }); break
                     }
                     ctx.logger.info('Artifact Job 文件生成成功', { jobId: job.id, artifactId: outcome.artifact.id, filename: outcome.artifact.filename })
                     let deliveryStatus: 'pending' | 'delivered' | 'failed' | 'not_requested' = payload.deliver ? 'failed' : 'not_requested'
