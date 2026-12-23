@@ -36,4 +36,19 @@ export async function updateArtifactJob(db:PluginDB,id:string,patch:{status?:Art
  const result=await db.run(`UPDATE {artifact_async_jobs} SET ${sets.join(', ')} WHERE id = ?`,...values)
  return result.changes>0
 }
+/** Atomically reserve a delivery attempt; only generated jobs with pending/failed delivery can be claimed. */
+export async function claimArtifactDelivery(db:PluginDB,id:string,now=Date.now()):Promise<boolean>{
+ const result=await db.run(`UPDATE {artifact_async_jobs}
+   SET delivery_status='sending',delivery_attempt=delivery_attempt+1,delivery_error=NULL,updated_at=?
+   WHERE id=? AND status='completed' AND delivery_status IN ('pending','failed')`,now,id)
+ return result.changes>0
+}
+/** Persist the outcome independently; never changes generation status or triggers Provider regeneration. */
+export async function finishArtifactDelivery(db:PluginDB,id:string,outcome:{ok:boolean;error?:string},now=Date.now()):Promise<boolean>{
+ const result=await db.run(`UPDATE {artifact_async_jobs}
+   SET delivery_status=?,delivery_error=?,delivered_at=?,updated_at=?
+   WHERE id=? AND status='completed' AND delivery_status='sending'`,
+   outcome.ok?'delivered':'failed',outcome.ok?null:(outcome.error ?? 'QQ delivery failed'),outcome.ok?now:null,now,id)
+ return result.changes>0
+}
 export async function incrementArtifactJobAttempt(db:PluginDB,id:string):Promise<void>{await db.run('UPDATE {artifact_async_jobs} SET attempt = attempt + 1, updated_at = ? WHERE id = ?',Date.now(),id)}
