@@ -360,7 +360,7 @@ async function handleSystemPrompt(
     const claimed = await claimSystemPromptProposal(ctx.db, proposalId, actorId)
     if (!claimed) return '提案已被处理或状态已变化，请重新查看提案。'
     try {
-      const saved = await createSystemPromptVersion(ctx.db, proposal.content, actorId)
+      const saved = await createSystemPromptVersion(ctx.db, proposal.content, actorId, proposalId)
       await markSystemPromptProposalApplied(ctx.db, proposalId)
       ctx.logger.info('Owner 批准并应用小满的系统提示词提案', {
         actorId,
