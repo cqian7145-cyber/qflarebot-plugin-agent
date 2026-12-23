@@ -62,6 +62,7 @@ import {
 } from '../artifacts/index.js'
 import { buildFragmentBlock, listActiveFragments } from '../prompt-fragments.js'
 import { getActiveSystemPrompt } from '../admin-prompt-store.js'
+import { createOwnerPromptTools } from '../admin-prompt-tools.js'
 import { buildVerifiedOwnerInstruction, isVerifiedOwner } from '../owner-authority.js'
 import { loadFrameworkTools } from './plugin-tool-adapter.js'
 import { createMemoryEngineFromContext, type MemoryEngine } from '../memory/engine.js'
@@ -276,6 +277,9 @@ async function runLoopOnce(input: {
         skillLoader,
         skillSessionState,
         ...(persona.allowedSkills !== undefined ? { allowedSkills: persona.allowedSkills } : {}),
+        ...(message.scene === 'c2c' && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
+          ? { ownerPromptTools: { ownerId: config.owner_user_id, botAdmins: ctx.botAdmins ?? [] } }
+          : {}),
       },
     )
 
@@ -1147,6 +1151,8 @@ export interface BuildRegistryExtras {
   skillLoader?: SkillLoader
   skillSessionState?: SkillRuntimeSessionState
   allowedSkills?: readonly string[]
+  /** 仅当前入站消息已由后端验证为 Owner 私聊时，临时注册自我提示词管理工具。 */
+  ownerPromptTools?: { ownerId: string; botAdmins: readonly string[] }
 }
 
 const migratedArtifactDbs = new WeakSet<object>()
@@ -1367,6 +1373,15 @@ export async function buildRegistry(
         `${right.source.type}:${right.definition.name}`,
       ),
     )
+
+  // Owner 提示词工具只在已认证 Owner 的私聊 run 中注册，其他用户甚至看不到工具定义。
+  // 工具执行器内部还会再次检查 actorId、scene 与 Bot Admin 白名单。
+  if (extras?.ownerPromptTools) {
+    enabled.push(...createOwnerPromptTools(
+      extras.ownerPromptTools.ownerId,
+      extras.ownerPromptTools.botAdmins,
+    ))
+  }
 
   return createToolRegistry(enabled)
 }
