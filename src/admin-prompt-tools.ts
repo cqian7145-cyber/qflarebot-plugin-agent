@@ -161,7 +161,7 @@ export function createOwnerPromptTools(
       definition: {
         name: 'prompt.propose_update',
         title: '提出系统提示词修改',
-        description: '根据 Owner 的明确要求生成一份新的完整系统提示词，并保存为待确认提案。该工具不会直接激活新提示词；Owner 必须检查提案并通过 /admin prompt apply <proposal_id> --confirm 明确批准。',
+        description: '先调用 prompt.get 读取当前完整系统提示词，再结合 Owner 的明确要求生成一份完整的新提示词；保留原有有效功能、工具使用规范和安全边界，并保存为待确认提案。此工具不会直接激活新提示词；Owner 必须检查提案并通过 /admin prompt apply <proposal_id> --confirm 明确批准。',
         inputSchema: {
           type: 'object',
           required: ['content', 'reason'],
