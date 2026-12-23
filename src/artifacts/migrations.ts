@@ -129,6 +129,13 @@ export const ARTIFACT_UP_STATEMENTS: readonly string[] = [
      created_at INTEGER NOT NULL
    ) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS {artifact_deliveries_time_idx} ON {artifact_deliveries}(created_at)`,
+  `CREATE TABLE IF NOT EXISTS {artifact_storage_writes} (
+     r2_key TEXT PRIMARY KEY,
+     checksum TEXT NOT NULL,
+     byte_size INTEGER NOT NULL,
+     content_type TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   ) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS {artifact_inline_blobs} (
      r2_key TEXT PRIMARY KEY,
      data_base64 TEXT NOT NULL,
@@ -142,6 +149,7 @@ export const ARTIFACT_DOWN_STATEMENTS: readonly string[] = [
   `DROP INDEX IF EXISTS {artifact_deliveries_time_idx}`,
   `DROP TABLE IF EXISTS {artifact_deliveries}`,
   `DROP TABLE IF EXISTS {artifact_inline_blobs}`,
+  `DROP TABLE IF EXISTS {artifact_storage_writes}`,
   `DROP INDEX IF EXISTS {artifact_async_jobs_conversation_idx}`,
   `DROP INDEX IF EXISTS {artifact_async_jobs_due_idx}`,
   `DROP TABLE IF EXISTS {artifact_async_jobs}`,
