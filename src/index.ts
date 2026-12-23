@@ -668,6 +668,8 @@ export default definePlugin<AgentConfig>({
                       case 'xlsx': outcome = await engine.service.create(actor, { format: 'xlsx', ...(payload.filename ? { filename: payload.filename } : {}), spec: payload.spec as import('./artifacts/types.js').XlsxCreateSpec }); break
                     }
                     ctx.logger.info('Artifact Job 文件生成成功', { jobId: job.id, artifactId: outcome.artifact.id, filename: outcome.artifact.filename })
+                    let deliveryStatus: 'pending' | 'delivered' | 'failed' | 'not_requested' = payload.deliver ? 'failed' : 'not_requested'
+                    let deliveryError: string | undefined
                     if (payload.deliver) {
                       const deliveryActor = { ...actor, runId: job.id }
                       const delivered = await engine.delivery.deliver({
@@ -692,12 +694,14 @@ export default definePlugin<AgentConfig>({
                       })
                       if (!delivered.ok) {
                         const reason = delivered.errorMessage ?? '未知交付错误'
+                        deliveryError = reason
                         ctx.logger.warn('Artifact Job 文件已生成但 QQ 交付失败', { jobId: job.id, reason })
                         await ctx.api.sendMessage(
                           { scene: deliveryActor.scene as Parameters<typeof ctx.api.sendMessage>[0]['scene'], id: deliveryActor.targetId },
                           `文件已生成：${outcome.artifact.filename}，但 QQ 交付失败：${reason}。任务编号：${job.id}`,
                         ).catch(error => ctx.logger.warn('Artifact Job 交付失败通知发送失败', { jobId: job.id, error: String(error) }))
                       } else {
+                        deliveryStatus = 'delivered'
                         ctx.logger.info('Artifact Job QQ 文件交付成功', { jobId: job.id, artifactId: outcome.artifact.id, skippedDuplicate: delivered.skippedDuplicate ?? false })
                       }
                     } else {
@@ -706,7 +710,7 @@ export default definePlugin<AgentConfig>({
                         `文件已生成并保存：${outcome.artifact.filename}。任务编号：${job.id}`,
                       )
                     }
-                    return { artifactId: outcome.artifact.id, filename: outcome.artifact.filename }
+                    return { artifactId: outcome.artifact.id, filename: outcome.artifact.filename, deliveryStatus, ...(deliveryError ? { deliveryError } : {}) }
                   },
                 },
               })
