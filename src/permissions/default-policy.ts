@@ -26,6 +26,8 @@ const OWNER_SCOPES = [
   // 后者不在任何角色基线里，等于插件注册了工具却永远调不到。
   // 各插件之间的权限差异由工具自己声明的 level 表达，不需要每个插件一个 scope。
   'plugin:use',
+  // 仅已验证 Owner 的 level-4 私聊工具可使用；普通私聊仍是 level 3。
+  'message:send',
 ]
 
 /** 普通成员：只能读写工作区，不能建定时任务、不能发任意 HTTP */
