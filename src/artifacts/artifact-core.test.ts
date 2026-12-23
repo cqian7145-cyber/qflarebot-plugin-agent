@@ -398,6 +398,37 @@ describe('Phase 2.3: ArtifactService + Storage + MetadataStore（版本追溯、
     expect(failedJobs[0]?.errorMessage).toContain('simulated_d1_commit_failure')
   })
 
+  it('同一异步 Job ID 重放时复用已提交 Artifact，不重复调用 Provider', async () => {
+    const { db } = makeDb()
+    const { r2, store: r2Map } = createMemoryR2()
+    const provider = createMockDocxProvider()
+    let createCalls = 0
+    const originalCreate = provider.create.bind(provider)
+    provider.create = async (input) => {
+      createCalls += 1
+      return originalCreate(input)
+    }
+    const registry = new ArtifactRegistry().register(provider)
+    const storage = new ArtifactStorage({ r2, db })
+    const metadataStore = new ArtifactMetadataStore(db)
+    const service = new ArtifactService({ registry, storage, metadataStore })
+    const input = {
+      format: 'docx' as const,
+      artifactId: 'art_stable_job_123',
+      filename: '幂等重放测试.docx',
+      spec: { title: '同一任务只生成一次', blocks: [] },
+    }
+
+    const first = await service.create(actorAlice, input)
+    const replay = await service.create(actorAlice, input)
+
+    expect(first.artifact.id).toBe('art_stable_job_123')
+    expect(replay.artifact.id).toBe(first.artifact.id)
+    expect(replay.version.id).toBe(first.version.id)
+    expect(createCalls).toBe(1)
+    expect(r2Map.size).toBe(1)
+  })
+
   it('ArtifactConverter 支持调度独立 Gotenberg 服务（multipart/form-data）', async () => {
     const registry = new ArtifactRegistry().register(createMockDocxProvider())
     let capturedUrl = ''
