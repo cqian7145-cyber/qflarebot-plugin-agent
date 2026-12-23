@@ -10,7 +10,7 @@
 import type { PluginContext, Session } from '@qqbot/sdk'
 import type { AgentConfig } from './config/index.js'
 import { createMemoryEngineFromContext } from './memory/engine.js'
-import { activateSystemPromptVersion, createSystemPromptVersion, getActiveSystemPrompt, listSystemPromptVersions } from './admin-prompt-store.js'
+import { activateSystemPromptVersion, createSystemPromptVersion, getActiveSystemPrompt, listSystemPromptVersions, resetSystemPromptOverride } from './admin-prompt-store.js'
 import { isVerifiedOwner } from './owner-authority.js'
 import { claimSystemPromptProposal, getSystemPromptProposal, listSystemPromptProposals, markSystemPromptProposalApplied, releaseSystemPromptProposal } from './admin-prompt-tools.js'
 import type { MemoryActor, MemoryCreateInput } from './memory/types.js'
@@ -55,6 +55,7 @@ function helpText(): string {
     '/admin prompt set <完整内容> --confirm 应用新版本',
     '/admin prompt history              查看历史版本',
     '/admin prompt proposals            查看待确认的提示词提案',
+    '/admin prompt reset --confirm      回退到插件配置中的基础提示词',
     '/admin prompt apply <提案ID> --confirm 应用小满提出的提示词提案',
     '/admin prompt rollback <版本> --confirm 回滚版本',
     '',
@@ -374,6 +375,13 @@ async function handleSystemPrompt(
     }
   }
 
+  if (action === 'reset') {
+    if (!confirmed(rest)) return '这会停用 D1 中的系统提示词覆盖版本，回退到 Agent 插件配置里的基础 system_prompt；历史版本会保留。确认后执行：/admin prompt reset --confirm'
+    await resetSystemPromptOverride(ctx.db)
+    ctx.logger.info('Owner 重置系统提示词覆盖，回退到插件配置', { actorId })
+    return '系统提示词覆盖已停用，下一轮新任务将使用插件配置中的基础 system_prompt。历史版本已保留。'
+  }
+
   if (action === 'rollback') {
     const versionText = stripConfirm(rest)
     const version = Number(versionText)
@@ -385,5 +393,5 @@ async function handleSystemPrompt(
     return `已将系统提示词切换到 v${version}。从下一轮新任务开始生效。`
   }
 
-  return '支持：show、set、history、rollback。'
+  return '支持：show、set、proposals、apply、history、rollback、reset。'
 }
