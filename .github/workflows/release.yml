@@ -105,7 +105,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
-            --verify-tag \
-            --title "QFlareBot Agent $RELEASE_TAG" \
-            --generate-notes
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; uploading/replacing the build asset."
+            gh release upload "$RELEASE_TAG" "$RELEASE_ASSET" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RELEASE_ASSET" \
+              --verify-tag \
+              --title "QFlareBot Agent $RELEASE_TAG" \
+              --generate-notes
+          fi
