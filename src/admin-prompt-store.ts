@@ -1,0 +1,83 @@
+import type { PluginDB } from '@qqbot/sdk'
+
+export const MAX_SYSTEM_PROMPT_CHARS = 24_000
+
+export interface SystemPromptVersion {
+  version: number
+  content: string
+  created_by: string
+  created_at: number
+}
+
+export async function getActiveSystemPrompt(db: PluginDB): Promise<SystemPromptVersion | null> {
+  return db.first<SystemPromptVersion>(
+    `SELECT v.version, v.content, v.created_by, v.created_at
+     FROM {admin_prompt_state} s
+     JOIN {admin_prompt_versions} v ON v.version = s.active_version
+     WHERE s.key = 'system_prompt'
+     LIMIT 1`,
+  )
+}
+
+export async function listSystemPromptVersions(db: PluginDB, limit = 20): Promise<SystemPromptVersion[]> {
+  return db.all<SystemPromptVersion>(
+    `SELECT version, content, created_by, created_at
+     FROM {admin_prompt_versions}
+     ORDER BY version DESC LIMIT ?`,
+    Math.max(1, Math.min(50, Math.trunc(limit))),
+  )
+}
+
+export async function createSystemPromptVersion(
+  db: PluginDB,
+  content: string,
+  actorId: string,
+): Promise<SystemPromptVersion> {
+  const normalized = content.trim()
+  if (!normalized) throw new Error('系统提示词不能为空')
+  if (normalized.length > MAX_SYSTEM_PROMPT_CHARS) {
+    throw new Error(`系统提示词超过 ${MAX_SYSTEM_PROMPT_CHARS} 字符上限`)
+  }
+
+  const latest = await db.first<{ version: number }>(
+    `SELECT MAX(version) AS version FROM {admin_prompt_versions}`,
+  )
+  const version = (latest?.version ?? 0) + 1
+  const createdAt = Date.now()
+  await db.run(
+    `INSERT INTO {admin_prompt_versions} (version, content, created_by, created_at)
+     VALUES (?, ?, ?, ?)`,
+    version,
+    normalized,
+    actorId,
+    createdAt,
+  )
+  await db.run(
+    `INSERT INTO {admin_prompt_state} (key, active_version, updated_at)
+     VALUES ('system_prompt', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET active_version = excluded.active_version, updated_at = excluded.updated_at`,
+    version,
+    createdAt,
+  )
+  return { version, content: normalized, created_by: actorId, created_at: createdAt }
+}
+
+export async function activateSystemPromptVersion(
+  db: PluginDB,
+  version: number,
+): Promise<SystemPromptVersion | null> {
+  const row = await db.first<SystemPromptVersion>(
+    `SELECT version, content, created_by, created_at
+     FROM {admin_prompt_versions} WHERE version = ?`,
+    version,
+  )
+  if (!row) return null
+  await db.run(
+    `INSERT INTO {admin_prompt_state} (key, active_version, updated_at)
+     VALUES ('system_prompt', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET active_version = excluded.active_version, updated_at = excluded.updated_at`,
+    version,
+    Date.now(),
+  )
+  return row
+}
