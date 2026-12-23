@@ -91,6 +91,7 @@ function denied(): { status: 'permission_denied'; error: { code: string; message
 export function createOwnerPromptTools(
   ownerId: string,
   botAdmins: readonly string[],
+  fallbackPrompt: string,
 ): RegisteredTool[] {
   const canUse = (context: ToolExecutionContext) => ownerOnly(context, ownerId, botAdmins)
   return [
@@ -113,7 +114,7 @@ export function createOwnerPromptTools(
           status: 'success',
           output: active
             ? { version: active.version, content: active.content, createdAt: active.created_at }
-            : { version: null, content: null, message: '当前没有 D1 覆盖版本，Agent 使用插件配置中的 system_prompt。' },
+            : { version: null, content: fallbackPrompt, source: 'plugin-config', message: '当前没有 D1 覆盖版本，以下是插件配置中的 system_prompt。' },
         }
       },
     },
