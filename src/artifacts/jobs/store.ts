@@ -86,7 +86,7 @@ export async function finishArtifactDelivery(db:PluginDB,id:string,outcome:{ok:b
    SET delivery_status=?,delivery_error=?,delivered_at=?,delivery_lease_owner=NULL,delivery_lease_expires_at=NULL,next_run_at=?,updated_at=?
    WHERE id=? AND status='completed' AND delivery_status='sending'`,
    outcome.ok?'delivered':'failed',outcome.ok?null:(outcome.error ?? 'QQ delivery failed'),outcome.ok?now:null,
-   null,null,outcome.ok?now:now+60_000,now,id)
+   outcome.ok?now:now+60_000,now,id)
  return result.changes>0
 }
 export async function incrementArtifactJobAttempt(db:PluginDB,id:string):Promise<void>{await db.run('UPDATE {artifact_async_jobs} SET attempt = attempt + 1, updated_at = ? WHERE id = ?',Date.now(),id)}
