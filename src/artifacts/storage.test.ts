@@ -3,6 +3,8 @@ import type { PluginDB, ScopedR2, StoredObject } from '@qqbot/sdk'
 import { createTestDb, type SqliteTestDb } from '../store/sqlite-test-db.js'
 import { utf8Decode } from './binary.js'
 import { ArtifactStorage, ArtifactImmutableKeyConflictError } from './storage.js'
+import { createDefaultArtifactRegistry } from './providers/index.js'
+import type { ArtifactCreateSpecByFormat, ArtifactFormat } from './types.js'
 
 const open: SqliteTestDb[] = []
 function makeDb(): SqliteTestDb {
@@ -36,7 +38,60 @@ function memoryR2() {
   return { r2, objects, put }
 }
 
+async function verifyProviderStorageRecovery<F extends ArtifactFormat>(
+  format: F,
+  filename: string,
+  spec: ArtifactCreateSpecByFormat[F],
+  expectedText: string,
+): Promise<void> {
+  const provider = createDefaultArtifactRegistry().require(format)
+  const generated = await provider.create({ format, filename, spec })
+  const db = makeDb()
+  const bucket = memoryR2()
+  bucket.put.mockRejectedValueOnce(new Error('injected R2 transient failure'))
+  const storage = new ArtifactStorage({ db: db.db, r2: bucket.r2 })
+  const key = `artifacts/test/fault-injection/v1/${filename}`
+
+  await expect(storage.putBinary({ r2Key: key, bytes: generated.bytes, contentType: generated.mimeType }))
+    .rejects.toThrow('injected R2 transient failure')
+  const stored = await storage.putBinary({ r2Key: key, bytes: generated.bytes, contentType: generated.mimeType })
+  const recovered = await storage.getBinary(key, stored.checksum)
+
+  expect(recovered).toEqual(generated.bytes)
+  expect((await provider.validate({ format, bytes: recovered! })).valid).toBe(true)
+  expect((await provider.read({ format, bytes: recovered! })).text).toContain(expectedText)
+}
+
 describe('ArtifactStorage immutable key ledger', () => {
+  it('recovers a generated DOCX after a transient R2 write failure', async () => {
+    await verifyProviderStorageRecovery('docx', 'recovery.docx', {
+      title: 'DOCX fault recovery',
+      blocks: [{ type: 'paragraph', text: 'DOCX_RECOVERED_CONTENT' }],
+    }, 'DOCX_RECOVERED_CONTENT')
+  })
+
+  it('recovers a generated PDF after a transient R2 write failure', async () => {
+    await verifyProviderStorageRecovery('pdf', 'recovery.pdf', {
+      title: 'PDF fault recovery',
+      blocks: [{ type: 'paragraph', text: 'PDF_RECOVERED_CONTENT' }],
+    }, 'PDF_RECOVERED_CONTENT')
+  })
+
+  it('recovers a generated PPTX after a transient R2 write failure', async () => {
+    await verifyProviderStorageRecovery('pptx', 'recovery.pptx', {
+      title: 'PPTX fault recovery',
+      slides: [{ layout: 'cover', title: 'PPTX_RECOVERED_CONTENT' }],
+    }, 'PPTX_RECOVERED_CONTENT')
+  })
+
+  it('recovers a generated XLSX after a transient R2 write failure', async () => {
+    await verifyProviderStorageRecovery('xlsx', 'recovery.xlsx', {
+      title: 'XLSX fault recovery',
+      sheets: [{ name: 'Recovery', headers: ['Status'], rows: [['XLSX_RECOVERED_CONTENT']] }],
+    }, 'XLSX_RECOVERED_CONTENT')
+  })
+
+
   it('stores once and treats identical retries as idempotent without rewriting R2', async () => {
     const db = makeDb()
     const bucket = memoryR2()
