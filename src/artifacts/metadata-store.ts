@@ -539,6 +539,26 @@ export class ArtifactMetadataStore {
     return record
   }
 
+  /**
+   * 更新文件元数据（必须验证文件归属，不能仅凭 artifactId 修改其他用户的数据）。
+   */
+  async updateArtifact(
+    artifactId: string,
+    actorUserId: string,
+    updates: Pick<ArtifactRecord, 'metadata' | 'updatedAt'>,
+  ): Promise<void> {
+    await this.requireOwnedArtifact(artifactId, actorUserId)
+    await this.db.run(
+      `UPDATE {artifacts}
+       SET metadata_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND status != 'deleted'`,
+      JSON.stringify(updates.metadata),
+      updates.updatedAt,
+      artifactId,
+      actorUserId,
+    )
+  }
+
   async getArtifact(
     artifactId: string,
     actorUserId: string,
