@@ -64,7 +64,7 @@
 - Modify: `docs/superpowers/plans/2026-12-23-artifact-reliability-hardening.md` with run instructions and evidence.
 
 **Interfaces:**
-- Use a dedicated D1 test database configured through GitHub Actions secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `D1_TEST_DATABASE_ID`.
+- Use a dedicated D1 test database configured through GitHub Actions secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `D1_TEST_DATABASE_ID`; the script verifies that its database name contains `test` and does not contain `prod` before writing.
 - Use the documented Cloudflare D1 REST query endpoint and parameterized SQL.
 - Create a uniquely named temporary probe table; run concurrent invocations of the production claim SQL shape; assert exactly one successful claim; drop the table in `finally`.
 - The workflow is manual/opt-in and must fail loudly when credentials are absent. Never point it at the production D1 database.
@@ -83,14 +83,14 @@
 - Modify: `src/artifacts/artifact-core.test.ts` or create a focused storage test file.
 
 **Interfaces:**
-- Use R2 conditional create (`onlyIf: { etagDoesNotMatch: '*'}` or the exact supported SDK equivalent) after confirming the repository's actual `ScopedR2` contract.
-- If the key already exists, compare its stored SHA-256 metadata and content: identical bytes are idempotent; different bytes raise a typed immutable-key conflict.
-- Keep versioned key construction deterministic and ensure a failed conditional write never overwrites an existing object.
-- Preserve D1-inline fallback semantics and checksum verification.
+- The QFlareBot `ScopedR2.put` contract currently exposes only `contentType` and `metadata`, not R2 `onlyIf`; do not claim atomic R2 conditional writes are available through this wrapper.
+- Use a D1 unique-key write-intent ledger to serialize this plugin's Workers. Bind each key to SHA-256, byte size, and content type; identical retries are idempotent and conflicting bytes fail closed.
+- Read back any existing R2 object and verify bytes before accepting it. Recover reserved objects after interrupted D1 commits; release reservations only after deletion is confirmed.
+- This protects writers that use the plugin's D1 ledger. External writers that bypass it remain outside this guarantee.
 
 - [ ] Add tests for first write, identical retry, conflicting bytes, and read-after-write checksum validation.
 - [ ] Confirm the tests fail against unconditional overwrite behavior.
-- [ ] Implement conditional R2 create using the actual SDK type contract.
+- [ ] Implement D1-ledger-backed immutable writes using the actual `ScopedR2` contract.
 - [ ] Run storage and ArtifactService tests.
 
 ### Task 4: Four-Format Fault Injection and Recovery
