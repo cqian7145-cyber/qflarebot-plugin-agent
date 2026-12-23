@@ -158,6 +158,32 @@ export const SCHEMA_STATEMENTS = [
      PRIMARY KEY (plugin)
    ) WITHOUT ROWID`,
 
+  `CREATE TABLE IF NOT EXISTS {admin_prompt_proposals} (
+     id TEXT PRIMARY KEY,
+     content TEXT NOT NULL,
+     reason TEXT NOT NULL DEFAULT '',
+     created_by TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     status TEXT NOT NULL DEFAULT 'pending'
+   ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS {admin_prompt_proposals_status_idx}
+     ON {admin_prompt_proposals}(status, created_at)`,
+
+  // Owner 管理的系统提示词版本库：当前指针与不可变历史分离，便于安全回滚
+  `CREATE TABLE IF NOT EXISTS {admin_prompt_versions} (
+     version INTEGER PRIMARY KEY,
+     content TEXT NOT NULL,
+     created_by TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     proposal_id TEXT UNIQUE
+   ) WITHOUT ROWID`,
+
+  `CREATE TABLE IF NOT EXISTS {admin_prompt_state} (
+     key TEXT PRIMARY KEY,
+     active_version INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   ) WITHOUT ROWID`,
+
   // 旧版插件工具元数据表
   `CREATE TABLE IF NOT EXISTS {plugin_tools} (
      full_name TEXT PRIMARY KEY,
