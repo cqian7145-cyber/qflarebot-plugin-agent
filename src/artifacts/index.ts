@@ -61,7 +61,7 @@ import { ArtifactValidator, type ArtifactValidatorOptions } from './validator.js
 export { enqueueArtifactJob } from './jobs/queue.js'
 export { claimArtifactJob, runOneArtifactJob } from './jobs/worker.js'
 export { recoverExpiredArtifactJobs } from './jobs/recovery.js'
-export { ensureArtifactJobSchema, getArtifactJob, listArtifactJobs, updateArtifactJob } from './jobs/store.js'
+export { ensureArtifactJobSchema, getArtifactJob, listArtifactJobs, updateArtifactJob, claimArtifactDelivery, finishArtifactDelivery, listDueArtifactDeliveries, recoverStaleArtifactDeliveries } from './jobs/store.js'
 export { ARTIFACT_JOB_STATUSES, isTerminalArtifactJobStatus, canTransitionArtifactJob } from './jobs/state.js'
 export type { ArtifactJobPayload, ArtifactJobStage } from './jobs/state.js'
 
