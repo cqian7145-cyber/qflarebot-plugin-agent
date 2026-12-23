@@ -1,0 +1,37 @@
+import type { PluginDB } from '@qqbot/sdk'
+import type { ArtifactJobPayload, ArtifactJobRecord, ArtifactJobStatus, ArtifactJobStage } from './state.js'
+
+export async function ensureArtifactJobSchema(db: PluginDB): Promise<void> {
+  await db.exec(`CREATE TABLE IF NOT EXISTS {artifact_async_jobs} (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, user_conversation TEXT NOT NULL,
+    status TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL,
+    artifact_id TEXT, filename TEXT, error_message TEXT, attempt INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3, lease_owner TEXT, lease_expires_at INTEGER,
+    progress INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    next_run_at INTEGER NOT NULL, completed_at INTEGER
+  ) WITHOUT ROWID`)
+  await db.exec('CREATE INDEX IF NOT EXISTS {artifact_async_jobs_due_idx} ON {artifact_async_jobs}(status, next_run_at, created_at)')
+  await db.exec('CREATE INDEX IF NOT EXISTS {artifact_async_jobs_conversation_idx} ON {artifact_async_jobs}(user_conversation, created_at)')
+}
+export async function insertArtifactJob(db: PluginDB, input: { id:string; payload:ArtifactJobPayload; now:number; maxAttempts?:number }): Promise<void> {
+  await db.run(`INSERT INTO {artifact_async_jobs}
+    (id,user_id,user_conversation,status,stage,payload_json,filename,attempt,max_attempts,progress,created_at,updated_at,next_run_at)
+    VALUES (?,?,?,'queued','queued',?,?,0,?,0,?,?,?)`,
+    input.id,input.payload.actor.userId,input.payload.actor.conversationId,JSON.stringify(input.payload),input.payload.filename ?? null,input.maxAttempts ?? 3,input.now,input.now,input.now)
+}
+export async function getArtifactJob(db:PluginDB,id:string,userConversation:string):Promise<ArtifactJobRecord|null> {
+  return await db.first<ArtifactJobRecord>('SELECT * FROM {artifact_async_jobs} WHERE id = ? AND user_conversation = ? LIMIT 1',id,userConversation) ?? null
+}
+export async function listArtifactJobs(db:PluginDB,userConversation:string,limit=10):Promise<ArtifactJobRecord[]> {
+  return db.all<ArtifactJobRecord>('SELECT * FROM {artifact_async_jobs} WHERE user_conversation = ? ORDER BY created_at DESC LIMIT ?',userConversation,Math.max(1,Math.min(50,limit)))
+}
+export async function updateArtifactJob(db:PluginDB,id:string,patch:{status?:ArtifactJobStatus;stage?:ArtifactJobStage;progress?:number;artifactId?:string;filename?:string;errorMessage?:string|null;leaseOwner?:string|null;leaseExpiresAt?:number|null;nextRunAt?:number;completedAt?:number|null},now=Date.now()):Promise<boolean> {
+ const sets:string[]=[]; const values:unknown[]=[]
+ const fields:[keyof typeof patch,string][]=[['status','status'],['stage','stage'],['progress','progress'],['artifactId','artifact_id'],['filename','filename'],['errorMessage','error_message'],['leaseOwner','lease_owner'],['leaseExpiresAt','lease_expires_at'],['nextRunAt','next_run_at'],['completedAt','completed_at']]
+ for(const [key,column] of fields) if(patch[key]!==undefined){sets.push(column+' = ?');values.push(patch[key])}
+ if(!sets.length)return false
+ sets.push('updated_at = ?');values.push(now,id)
+ const result=await db.run(`UPDATE {artifact_async_jobs} SET ${sets.join(', ')} WHERE id = ?`,...values)
+ return result.changes>0
+}
+export async function incrementArtifactJobAttempt(db:PluginDB,id:string):Promise<void>{await db.run('UPDATE {artifact_async_jobs} SET attempt = attempt + 1, updated_at = ? WHERE id = ?',Date.now(),id)}
