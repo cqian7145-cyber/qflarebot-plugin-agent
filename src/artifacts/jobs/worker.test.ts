@@ -55,12 +55,16 @@ describe('artifact worker reliability', () => {
   })
 
   it('does not call Provider again when persisting completion fails after generation', async () => {
-    const run = vi.fn().mockRejectedValue(new Error('D1 write failed'))
+    const run = vi.fn()
+      .mockRejectedValueOnce(new Error('D1 write failed'))
+      .mockResolvedValueOnce({ changes: 1 })
     const db = dbMock(async () => ({ ...job }), run)
     const processor = { process: vi.fn().mockResolvedValue({ artifactId: 'artifact-1', filename: 'test.docx', deliveryStatus: 'pending' as const }) }
-    await expect(runOneArtifactJob({ db, processor, workerId: 'worker-a', now: () => 10 })).rejects.toThrow('D1 write failed')
+    await expect(runOneArtifactJob({ db, processor, workerId: 'worker-a', now: () => 10 })).resolves.toBe(true)
     expect(processor.process).toHaveBeenCalledOnce()
-    // The job lease remains recoverable; no false completed state is reported.
-    expect(run).toHaveBeenCalledOnce()
+    // Completion persistence failed, so the worker records retry_wait; it must not regenerate in this attempt.
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(run.mock.calls[1]?.slice(1)).toContain('retry_wait')
+    expect(run.mock.calls[1]?.slice(1)).toContain('D1 write failed')
   })
 })
