@@ -26,7 +26,7 @@ export async function listArtifactJobs(db:PluginDB,userConversation:string,limit
   return db.all<ArtifactJobRecord>('SELECT * FROM {artifact_async_jobs} WHERE user_conversation = ? ORDER BY created_at DESC LIMIT ?',userConversation,Math.max(1,Math.min(50,limit)))
 }
 export async function updateArtifactJob(db:PluginDB,id:string,patch:{status?:ArtifactJobStatus;stage?:ArtifactJobStage;progress?:number;artifactId?:string;filename?:string;errorMessage?:string|null;leaseOwner?:string|null;leaseExpiresAt?:number|null;nextRunAt?:number;completedAt?:number|null},now=Date.now()):Promise<boolean> {
- const sets:string[]=[]; const values:unknown[]=[]
+ const sets:string[]=[]; const values:Array<string|number|null>=[]
  const fields:[keyof typeof patch,string][]=[['status','status'],['stage','stage'],['progress','progress'],['artifactId','artifact_id'],['filename','filename'],['errorMessage','error_message'],['leaseOwner','lease_owner'],['leaseExpiresAt','lease_expires_at'],['nextRunAt','next_run_at'],['completedAt','completed_at']]
  for(const [key,column] of fields) if(patch[key]!==undefined){sets.push(column+' = ?');values.push(patch[key])}
  if(!sets.length)return false
