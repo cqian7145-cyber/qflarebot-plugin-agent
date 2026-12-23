@@ -3,7 +3,7 @@ import { createOwnerPromptTools } from './admin-prompt-tools.js'
 import type { ToolExecutionContext } from './tools/types.js'
 
 function context(scene: string, actorId: string): ToolExecutionContext {
-  return { scene, actorId } as ToolExecutionContext
+  return { scene, actorId } as unknown as ToolExecutionContext
 }
 
 describe('Owner prompt tools', () => {
