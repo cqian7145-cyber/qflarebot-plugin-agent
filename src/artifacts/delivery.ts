@@ -377,6 +377,8 @@ export class ArtifactDelivery {
     const verRecord = await this.service.metadataStore.getVersion(
       loaded.artifact.id,
       loaded.version,
+      input.actor.userId,
+      input.actor.isBotAdmin,
     )
     const sha256 = verRecord?.checksum ?? loaded.artifact.checksum
     const sourceChannel =
@@ -545,6 +547,8 @@ export class ArtifactDelivery {
       const verRecord = await this.service.metadataStore.getVersion(
         params.artifact.id,
         params.version,
+        params.actor.userId,
+        params.actor.isBotAdmin,
       )
       const sha256 = verRecord?.checksum ?? params.artifact.checksum
       const sourceChannel =
@@ -649,7 +653,7 @@ export class ArtifactDelivery {
     shareId: string,
   ): Promise<void> {
     await this.service.metadataStore
-      .updateArtifact(artifact.id, {
+      .updateArtifact(artifact.id, artifact.userId, {
         metadata: {
           ...artifact.metadata,
           deliveryFileId,
