@@ -58,6 +58,11 @@ import {
 import { ArtifactStorage } from './storage.js'
 import { createArtifactTools, type CreateArtifactToolsOptions } from './tools.js'
 import { ArtifactValidator, type ArtifactValidatorOptions } from './validator.js'
+export { enqueueArtifactJob } from './jobs/queue.js'
+export { claimArtifactJob, runOneArtifactJob } from './jobs/worker.js'
+export { recoverExpiredArtifactJobs } from './jobs/recovery.js'
+export { ensureArtifactJobSchema, getArtifactJob, listArtifactJobs, updateArtifactJob } from './jobs/store.js'
+export * from './jobs/state.js'
 
 export * from './types.js'
 export {
