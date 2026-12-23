@@ -175,6 +175,13 @@ export class ArtifactStorage {
     expectedContentType: string,
   ): Promise<{ bytes: Uint8Array; checksum: string } | null> {
     if (!this.db) throw new Error('Artifact recovery requires the D1 immutable write ledger')
+    await this.db.exec(`CREATE TABLE IF NOT EXISTS {artifact_storage_writes} (
+      r2_key TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      content_type TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    ) WITHOUT ROWID`)
     const reservation = await this.db.first<{
       checksum: string
       byte_size: number
