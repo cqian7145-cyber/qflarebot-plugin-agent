@@ -40,11 +40,12 @@ export async function ensureArtifactJobSchema(db: PluginDB): Promise<void> {
   await db.exec('CREATE INDEX IF NOT EXISTS {artifact_async_jobs_due_idx} ON {artifact_async_jobs}(status, next_run_at, created_at)')
   await db.exec('CREATE INDEX IF NOT EXISTS {artifact_async_jobs_conversation_idx} ON {artifact_async_jobs}(user_conversation, created_at)')
 }
-export async function insertArtifactJob(db: PluginDB, input: { id:string; payload:ArtifactJobPayload; now:number; maxAttempts?:number; requestHash?:string }): Promise<void> {
-  await db.run(`INSERT INTO {artifact_async_jobs}
+export async function insertArtifactJob(db: PluginDB, input: { id:string; payload:ArtifactJobPayload; now:number; maxAttempts?:number; requestHash?:string }): Promise<number> {
+  const result = await db.run(`INSERT INTO {artifact_async_jobs}
     (id,user_id,user_conversation,status,stage,payload_json,filename,attempt,max_attempts,progress,created_at,updated_at,next_run_at,request_hash)
     VALUES (?,?,?,'queued','queued',?,?,0,?,0,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
     input.id,input.payload.actor.userId,input.payload.actor.conversationId,JSON.stringify(input.payload),input.payload.filename ?? null,input.maxAttempts ?? 3,input.now,input.now,input.now,input.requestHash ?? '')
+  return result.changes
 }
 export async function getArtifactJob(db:PluginDB,id:string,userConversation:string):Promise<ArtifactJobRecord|null> {
   return await db.first<ArtifactJobRecord>('SELECT * FROM {artifact_async_jobs} WHERE id = ? AND user_conversation = ? LIMIT 1',id,userConversation) ?? null
