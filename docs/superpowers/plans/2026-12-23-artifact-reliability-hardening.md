@@ -146,3 +146,10 @@
 - [ ] Confirm every job is green and inspect failure logs if not.
 - [ ] Review the complete diff for secrets, tenant isolation, SQL parameter arity, retry semantics, and generated manifest drift.
 - [ ] Open a draft PR with explicit verification evidence and outstanding limitations.
+
+
+## Execution Rulings
+
+- Ruling: Use the D1 immutable-write ledger rather than R2 binding `onlyIf` — the actual QFlareBot `ScopedR2` interface does not expose conditional headers/options — cost if wrong: external writers that bypass this plugin's D1 ledger are not serialized; read-back SHA-256 checks still detect conflicting bytes before the plugin reports success.
+- Ruling: Bind async artifact IDs to stable job IDs and recover reserved bytes after interrupted D1 commits — otherwise a crash after artifact commit but before queue completion can create a second artifact on retry — cost if wrong: stable IDs can collide if invocation scope is incomplete, so invocation hashes include actor and conversation scope and the payload digest is checked.
+- Ruling: Do not use the existing `qqbot` or `xiaoman-delivery-db` databases for the remote concurrency test — Cloudflare account inspection showed both are production databases, not isolated test databases — cost if wrong: the D1 test remains unexecuted until a dedicated test database is provisioned.
