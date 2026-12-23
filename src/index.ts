@@ -69,6 +69,7 @@ import { getSkill, listSkills } from './skills/store.js'
 import { SkillRegistry } from './skills/index.js'
 import { createMemoryEngineFromContext } from './memory/engine.js'
 import { MCPConfigStore } from './mcp/config-store.js'
+import { handleAdminShortcut } from './admin-shortcut.js'
 
 export { Agent }
 
@@ -188,6 +189,15 @@ export default definePlugin<AgentConfig>({
   },
 
   commands: {
+    admin: {
+      aliases: ['管理', '师尊管理'],
+      description: '师尊专属全局管理入口（仅 Bot Admin 私聊）',
+      usage: '/admin [memory|persona|tasks|tools]',
+      async handler({ session, ctx, argText }) {
+        return handleAdminShortcut(session, ctx, argText)
+      },
+    },
+
     ask: {
       description: '问 Agent 一个问题',
       usage: '/ask <问题>',
