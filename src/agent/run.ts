@@ -278,7 +278,7 @@ async function runLoopOnce(input: {
         skillSessionState,
         ...(persona.allowedSkills !== undefined ? { allowedSkills: persona.allowedSkills } : {}),
         ...(message.scene === 'c2c' && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
-          ? { ownerPromptTools: { ownerId: config.owner_user_id, botAdmins: ctx.botAdmins ?? [] } }
+          ? { ownerPromptTools: { ownerId: config.owner_user_id, botAdmins: ctx.botAdmins ?? [], fallbackPrompt: config.system_prompt } }
           : {}),
       },
     )
@@ -1152,7 +1152,7 @@ export interface BuildRegistryExtras {
   skillSessionState?: SkillRuntimeSessionState
   allowedSkills?: readonly string[]
   /** 仅当前入站消息已由后端验证为 Owner 私聊时，临时注册自我提示词管理工具。 */
-  ownerPromptTools?: { ownerId: string; botAdmins: readonly string[] }
+  ownerPromptTools?: { ownerId: string; botAdmins: readonly string[]; fallbackPrompt: string }
 }
 
 const migratedArtifactDbs = new WeakSet<object>()
@@ -1380,6 +1380,7 @@ export async function buildRegistry(
     enabled.push(...createOwnerPromptTools(
       extras.ownerPromptTools.ownerId,
       extras.ownerPromptTools.botAdmins,
+      extras.ownerPromptTools.fallbackPrompt,
     ))
   }
 
