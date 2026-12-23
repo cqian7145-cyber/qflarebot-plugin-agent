@@ -1,6 +1,6 @@
 import type { PluginDB } from '@qqbot/sdk'
 import type { RegisteredTool, ToolExecutionContext } from './tools/types.js'
-import { MAX_SYSTEM_PROMPT_CHARS, getActiveSystemPrompt, listSystemPromptVersions } from './admin-prompt-store.js'
+import { MAX_SYSTEM_PROMPT_CHARS, createSystemPromptVersion, getActiveSystemPrompt, listSystemPromptVersions } from './admin-prompt-store.js'
 
 export interface SystemPromptProposal {
   id: string
@@ -98,13 +98,107 @@ function denied(): { status: 'permission_denied'; error: { code: string; message
   }
 }
 
+export type OwnerGroupMessageSender = (groupId: string, message: string) => Promise<{ ok: boolean; messageId?: string; error?: string }>
+
 export function createOwnerPromptTools(
   ownerId: string,
   botAdmins: readonly string[],
   fallbackPrompt: string,
+  sendGroupMessage?: OwnerGroupMessageSender,
 ): RegisteredTool[] {
   const canUse = (context: ToolExecutionContext) => ownerOnly(context, ownerId, botAdmins)
   return [
+    {
+      source: { type: 'builtin', id: 'owner-authority', name: 'Owner 自然语言管理' },
+      definition: {
+        name: 'prompt.update',
+        title: '直接更新系统提示词',
+        description: '根据 Owner 明确提出的要求更新当前生效的完整系统提示词。先读取当前提示词并保留既有功能与安全约束，再写入新版本。仅经过后端验证的 Owner 私聊可用。',
+        inputSchema: {
+          type: 'object',
+          required: ['content', 'reason'],
+          properties: {
+            content: { type: 'string', minLength: 1, maxLength: MAX_SYSTEM_PROMPT_CHARS },
+            reason: { type: 'string', minLength: 1, maxLength: 500 },
+          },
+          additionalProperties: false,
+        },
+        annotations: { destructiveHint: false, idempotentHint: false },
+        permission: { level: 3, scopes: ['workspace:write'] },
+        sideEffect: 'workspace_write',
+        timeoutMs: 8_000,
+      },
+      execute: async (context) => {
+        if (!canUse(context)) return denied()
+        const input = context.input as { content: string; reason: string }
+        const current = await getActiveSystemPrompt(context.db)
+        const saved = await createSystemPromptVersion(context.db, input.content, context.actorId)
+        context.logger.info('Owner 通过自然语言更新系统提示词', {
+          actorId: context.actorId,
+          previousVersion: current?.version ?? null,
+          version: saved.version,
+          reason: input.reason.slice(0, 200),
+        })
+        return { status: 'success', output: {
+          version: saved.version,
+          previousVersion: current?.version ?? null,
+          reason: input.reason,
+          message: '系统提示词已更新，新版本将在后续 Agent run 生效。',
+        } }
+      },
+    },
+    {
+      source: { type: 'builtin', id: 'owner-authority', name: 'Owner 自然语言管理' },
+      definition: {
+        name: 'owner.send_group_message',
+        title: '代表 Owner 主动发送 QQ 群消息',
+        description: '仅在当前 QQ 私聊发起者通过 Owner OpenID 与 Bot Admin 双重验证时可用。代表 Owner 向指定 QQ 群主动发送一条纯文本消息。group_id 必须是 QQ 平台提供的 group_openid，不得猜测或从群名推断；message 是完整发送内容。',
+        inputSchema: {
+          type: 'object',
+          required: ['group_id', 'message'],
+          properties: {
+            group_id: { type: 'string', minLength: 1, maxLength: 256 },
+            message: { type: 'string', minLength: 1, maxLength: 4000 },
+          },
+          additionalProperties: false,
+        },
+        annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
+        behavior: { preventsFinalResponse: false },
+        permission: { level: 3, scopes: ['message:send'] },
+        sideEffect: 'external_write',
+        timeoutMs: 10_000,
+      },
+      execute: async (context) => {
+        if (!canUse(context)) return denied()
+        if (!sendGroupMessage) return {
+          status: 'failed',
+          error: { code: 'group_send_unavailable', message: '宿主主动群消息发送接口不可用。', retryable: false },
+        }
+        const input = context.input as { group_id: string; message: string }
+        const groupId = input.group_id.trim()
+        const message = input.message.trim()
+        if (!groupId || !message) return {
+          status: 'failed',
+          error: { code: 'invalid_input', message: '群 ID 和消息内容不能为空。', retryable: false },
+        }
+        const result = await sendGroupMessage(groupId, message)
+        if (!result.ok) return {
+          status: 'failed',
+          error: { code: 'qq_send_failed', message: result.error ?? 'QQ 群消息发送失败。', retryable: true },
+        }
+        context.logger.info('Owner 授权 Agent 主动发送群消息', {
+          actorId: context.actorId,
+          groupId,
+          messageId: result.messageId ?? null,
+          chars: message.length,
+        })
+        return { status: 'success', output: {
+          groupId,
+          messageId: result.messageId ?? null,
+          message: 'QQ 群消息已发送。',
+        } }
+      },
+    },
     {
       source: { type: 'builtin', id: 'owner-prompt', name: 'Owner 系统提示词管理' },
       definition: {
