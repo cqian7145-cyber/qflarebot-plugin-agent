@@ -34,7 +34,7 @@ describe('artifact delivery ledger', () => {
     const db = mockDb(1)
     await finishArtifactDelivery(db, 'job-1', { ok: false, error: 'QQ timeout' }, 456)
     const call = db.run.mock.calls[0]!
-    const [, status, error, deliveredAt, , nextRunAt] = call
+    const [, status, error, deliveredAt, , , nextRunAt] = call
     expect(status).toBe('failed')
     expect(error).toBe('QQ timeout')
     expect(deliveredAt).toBeNull()
