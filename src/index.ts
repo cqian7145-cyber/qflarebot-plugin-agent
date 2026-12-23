@@ -389,15 +389,15 @@ export default definePlugin<AgentConfig>({
           const rows = await ctx.db.all<{
             id: string; format: string; status: string; filename: string | null; updated_at: number
           }>(
-            \`SELECT id, format, status, filename, updated_at
+            `SELECT id, format, status, filename, updated_at
              FROM {artifact_async_jobs}
              WHERE user_conversation = ?
-             ORDER BY created_at DESC LIMIT 10\`,
+             ORDER BY created_at DESC LIMIT 10`,
             conversation,
           )
           if (!rows.length) return '本会话暂时没有文件任务。'
           return ['最近文件任务：', ...rows.map(row =>
-            \`- \${row.id} | \${row.format.toUpperCase()} | \${row.status} | \${row.filename ?? '未命名'}\`,
+            `- ${row.id} | ${row.format.toUpperCase()} | ${row.status} | ${row.filename ?? '未命名'}`,
           )].join('\n')
         }
 
@@ -407,20 +407,20 @@ export default definePlugin<AgentConfig>({
             id: string; format: string; status: string; filename: string | null;
             error_message: string | null; artifact_id: string | null; updated_at: number
           }>(
-            \`SELECT id, format, status, filename, error_message, artifact_id, updated_at
+            `SELECT id, format, status, filename, error_message, artifact_id, updated_at
              FROM {artifact_async_jobs}
-             WHERE id = ? AND user_conversation = ? LIMIT 1\`,
+             WHERE id = ? AND user_conversation = ? LIMIT 1`,
             detail,
             conversation,
           )
           if (!row) return '没有找到该任务，或任务不属于当前会话。'
           return [
-            \`任务：\${row.id}\`,
-            \`格式：\${row.format.toUpperCase()}\`,
-            \`状态：\${row.status}\`,
-            \`文件：\${row.filename ?? '生成中'}\`,
-            ...(row.artifact_id ? [\`Artifact ID：\${row.artifact_id}\`] : []),
-            ...(row.error_message ? [\`错误：\${row.error_message}\`] : []),
+            `任务：${row.id}`,
+            `格式：${row.format.toUpperCase()}`,
+            `状态：${row.status}`,
+            `文件：${row.filename ?? '生成中'}`,
+            ...(row.artifact_id ? [`Artifact ID：${row.artifact_id}`] : []),
+            ...(row.error_message ? [`错误：${row.error_message}`] : []),
           ].join('\n')
         }
 
@@ -432,11 +432,11 @@ export default definePlugin<AgentConfig>({
         }
         const operation = operations[action]
         if (!operation) return '未知操作。使用 /file help 查看文件中心命令。'
-        if (!detail) return \`用法：/file \${action} <具体需求>\`
+        if (!detail) return `用法：/file ${action} <具体需求>`
         await handleMessage(
           session,
           ctx,
-          \`请通过文件引擎\${operation}，按以下要求处理：\n\${detail}\n请使用异步文件任务流程；只有在任务真实完成并成功交付后，才能报告成功。\`,
+          `请通过文件引擎${operation}，按以下要求处理：\n${detail}\n请使用异步文件任务流程；只有在任务真实完成并成功交付后，才能报告成功。`,
         )
         return undefined
       },
