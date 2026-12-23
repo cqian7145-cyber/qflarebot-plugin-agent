@@ -12,6 +12,7 @@ import type { AgentConfig } from './config/index.js'
 import { createMemoryEngineFromContext } from './memory/engine.js'
 import { activateSystemPromptVersion, createSystemPromptVersion, getActiveSystemPrompt, listSystemPromptVersions } from './admin-prompt-store.js'
 import { isVerifiedOwner } from './owner-authority.js'
+import { claimSystemPromptProposal, getSystemPromptProposal, markSystemPromptProposalApplied, releaseSystemPromptProposal } from './admin-prompt-tools.js'
 import type { MemoryActor, MemoryCreateInput } from './memory/types.js'
 import { listAllSchedules } from './store/d1.js'
 import { getToolSettings } from './store/d1.js'
@@ -53,6 +54,7 @@ function helpText(): string {
     '/admin prompt set <完整内容>       提议替换系统提示词',
     '/admin prompt set <完整内容> --confirm 应用新版本',
     '/admin prompt history              查看历史版本',
+    '/admin prompt apply <提案ID> --confirm 应用小满提出的提示词提案',
     '/admin prompt rollback <版本> --confirm 回滚版本',
     '',
     '/admin persona show               查看全局人格规则',
@@ -324,7 +326,42 @@ async function handleSystemPrompt(
     }
     const saved = await createSystemPromptVersion(ctx.db, content, actorId)
     ctx.logger.info('Owner 更新系统提示词', { actorId, version: saved.version, chars: saved.content.length })
-    return `系统提示词已更新为 v${saved.version}。从下一轮新任务开始生效；运行中的任务与已保存检查点不变。可用 /admin prompt rollback ${saved.version - 1} --confirm 回滚（若该版本存在）。`
+    return `系统提示词已更新为 v${saved.version}。从下一轮新任务开始生效；运行中的任务与已保存检查点不变。可用 /admin prompt history 查看历史版本并选择回滚目标。`
+  }
+
+  if (action === 'apply') {
+    const { head: proposalId, rest: confirmText } = splitHead(rest)
+    if (!proposalId) return '用法：/admin prompt apply <提案ID> --confirm'
+    const proposal = await getSystemPromptProposal(ctx.db, proposalId)
+    if (!proposal || proposal.created_by !== actorId) return '没有找到由当前 Owner 创建的待确认提案。'
+    if (proposal.status === 'applied') return '这个提示词提案已经应用过。'
+    if (proposal.status !== 'pending') return `提案当前状态为 ${proposal.status}，不能应用。`
+    if (!confirmed(confirmText)) {
+      return [
+        `待应用系统提示词提案：${proposal.id}`,
+        `修改原因：${proposal.reason || '未填写'}`,
+        `新提示词长度：${proposal.content.length} 字符`,
+        '',
+        proposal.content.slice(0, 1800),
+        '',
+        `确认后执行：/admin prompt apply ${proposal.id} --confirm`,
+      ].join('\\n')
+    }
+    const claimed = await claimSystemPromptProposal(ctx.db, proposalId, actorId)
+    if (!claimed) return '提案已被处理或状态已变化，请重新查看提案。'
+    try {
+      const saved = await createSystemPromptVersion(ctx.db, proposal.content, actorId)
+      await markSystemPromptProposalApplied(ctx.db, proposalId)
+      ctx.logger.info('Owner 批准并应用小满的系统提示词提案', {
+        actorId,
+        proposalId,
+        version: saved.version,
+      })
+      return `提案已批准，系统提示词更新为 v${saved.version}。从下一轮新任务开始生效。`
+    } catch (error) {
+      await releaseSystemPromptProposal(ctx.db, proposalId).catch(() => undefined)
+      throw error
+    }
   }
 
   if (action === 'rollback') {
