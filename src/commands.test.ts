@@ -80,6 +80,17 @@ describe('命令清单', () => {
   })
 })
 
+describe('文件中心命令', () => {
+  it('注册统一 file 命令并保留 Owner admin 命令', () => {
+    const file = plugin.commands?.['file'] as { aliases?: string[]; usage?: string } | undefined
+    expect(file).toBeTruthy()
+    expect(file?.aliases).toContain('文件')
+    expect(file?.usage).toContain('/file')
+    expect(registeredCommands()).toContain('admin')
+    expect(registeredCommands()).toContain('file')
+  })
+})
+
 describe('命令的权限门槛', () => {
   it('破坏性命令都要求群管理员', () => {
     // 清空记忆是不可逆的：群里任何人能做就会出事
