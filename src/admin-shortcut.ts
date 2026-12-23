@@ -81,11 +81,11 @@ function splitHead(input: string): { head: string; rest: string } {
 }
 
 function confirmed(value: string): boolean {
-  return /(?:^|\s)--confirm(?:\s|$)/.test(value)
+  return /(?:^|\s)--confirm\s*$/.test(value)
 }
 
 function stripConfirm(value: string): string {
-  return value.replace(/(?:^|\s)--confirm(?=\s|$)/g, ' ').trim()
+  return value.replace(/\s+--confirm\s*$/, '').trim()
 }
 
 export async function handleAdminShortcut(
