@@ -204,7 +204,7 @@ export function createArtifactTools(options: CreateArtifactToolsOptions): Regist
               deliver,
               ...(caption ? { caption } : {}),
               actor,
-            }, { idempotencyKey: `${context.runId}:${context.stepId}:${context.toolCallId}` })
+            }, { idempotencyKey: `${context.actorId}:${context.conversationId}:${context.runId}:${context.stepId}:${context.toolCallId}` })
             context.logger.info('artifact.create 已加入异步任务队列', { jobId: queued.jobId, format: formatRaw })
             return {
               status: 'success',
