@@ -61,9 +61,11 @@ import {
   type DeliveryMode,
 } from '../artifacts/index.js'
 import { buildFragmentBlock, listActiveFragments } from '../prompt-fragments.js'
-import { getActiveSystemPrompt } from '../admin-prompt-store.js'
 import { createOwnerPromptTools } from '../admin-prompt-tools.js'
-import { buildVerifiedOwnerInstruction, isVerifiedOwner } from '../owner-authority.js'
+import { buildVerifiedOwnerInstruction } from '../owner-authority.js'
+import { resolvePrincipal } from '../authorization/principal.js'
+import { PromptService } from '../control-plane/services/prompt.js'
+import { createOwnerControlPlaneTools } from '../control-plane/adapters/owner-tools.js'
 import { loadFrameworkTools } from './plugin-tool-adapter.js'
 import { createMemoryEngineFromContext, type MemoryEngine } from '../memory/engine.js'
 import { createMemoryTools } from '../memory/tools.js'
@@ -258,6 +260,16 @@ async function runLoopOnce(input: {
   //
   // 注意 `allowedTools === undefined` 表示不限（老配置没这个字段），
   // 而 `[]` 表示「什么都不能用」——这两者含义相反，不能糊成一样。
+  const principal = resolvePrincipal(
+    {
+      scene: message.scene,
+      userId: message.userId,
+      targetId: message.targetId,
+      memberRole: message.memberRole,
+    },
+    ctx.config,
+    ctx.botAdmins ?? [],
+  )
   const disabled = new Set(toolSettings?.disabled ?? [])
   try {
     const registry = await buildRegistry(
@@ -277,8 +289,23 @@ async function runLoopOnce(input: {
         skillLoader,
         skillSessionState,
         ...(persona.allowedSkills !== undefined ? { allowedSkills: persona.allowedSkills } : {}),
-        ...(message.scene === 'c2c' && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
-          ? { ownerPromptTools: { ownerId: config.owner_user_id, botAdmins: ctx.botAdmins ?? [], fallbackPrompt: config.system_prompt, sendGroupMessage: async (groupId, text) => { const result = await ctx.api.sendMessage({ scene: 'group', id: groupId }, text); return { ok: result.ok, ...(result.messageId ? { messageId: result.messageId } : {}), ...(result.error ? { error: result.error } : {}) } } } }
+        ...(principal.isDirectOwner
+          ? {
+              ownerPromptTools: {
+                ownerId: ctx.config.owner_user_id,
+                botAdmins: ctx.botAdmins ?? [],
+                fallbackPrompt: config.system_prompt,
+                sendGroupMessage: async (groupId, text) => {
+                  const result = await ctx.api.sendMessage({ scene: 'group', id: groupId }, text)
+                  return {
+                    ok: result.ok,
+                    ...(result.messageId ? { messageId: result.messageId } : {}),
+                    ...(result.error ? { error: result.error } : {}),
+                  }
+                },
+              },
+              includeOwnerControlTools: true,
+            }
           : {}),
       },
     )
@@ -417,18 +444,17 @@ async function runLoopOnce(input: {
       ? undefined
       : buildFragmentBlock(await listActiveFragments(ctx.db).catch(() => []))
 
-    // Owner 身份只由平台 userId + 显式 Owner 配置 + 宿主 Bot Admin 白名单共同确认。
+    // Owner 身份只由平台 userId + 可信宿主 Owner 配置 + 宿主 Bot Admin 白名单共同确认。
     // 这段提示词只帮助模型理解当前说话人的角色；任何写操作仍由后端重新授权。
     const ownerInstruction =
-      !hasCheckpointMessages && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
+      !hasCheckpointMessages && principal.isVerifiedOwner
         ? buildVerifiedOwnerInstruction()
         : undefined
 
-    // D1 中激活的系统提示词覆盖面板静态配置。查询失败时安全回退，不中断普通聊天。
-    // 检查点继续沿用原始 messages，避免任务恢复时中途更换系统规则。
-    const activeSystemPrompt = hasCheckpointMessages
+    // 统一 PromptService：按 D1 版本 > KV 覆盖 > 插件配置 的确定优先级解析。
+    const effectiveSystemPrompt = hasCheckpointMessages
       ? undefined
-      : await getActiveSystemPrompt(ctx.db).catch((error) => {
+      : await new PromptService(ctx).getEffective().catch((error) => {
           logger.warn('读取动态系统提示词失败，回退插件配置', { error: String(error) })
           return null
         })
@@ -472,7 +498,7 @@ async function runLoopOnce(input: {
       ...(ownerInstruction ? [ownerInstruction] : []),
     ]
     const messages = input.checkpoint?.messages ?? buildMessages(effectiveMessage, history, {
-      systemPrompt: activeSystemPrompt?.content ?? config.system_prompt,
+      systemPrompt: effectiveSystemPrompt?.content ?? config.system_prompt,
       ...(persona.prompt ? { personaPrompt: persona.prompt } : {}),
       timezone: config.timezone,
       historyLimit: config.history_limit,
@@ -541,12 +567,9 @@ async function runLoopOnce(input: {
         logger,
         conversationId: message.conversation,
         actorId: message.userId,
-        // 仅将已通过 Owner OpenID + Bot Admin 双重校验的私聊标记为 owner。
-        // 普通 c2c 用户仍保持 level 3；群聊成员角色继续由平台 memberRole 决定。
-        actorRole:
-          message.scene === 'c2c' && isVerifiedOwner(message, config, ctx.botAdmins ?? [])
-            ? 'owner'
-            : message.memberRole ?? 'unknown',
+        actorRole: principal.legacyRole,
+        principalRole: principal.role,
+        isVerifiedOwnerDirect: principal.isDirectOwner,
         scene: message.scene,
         targetId: message.targetId,
         runId,
@@ -1158,6 +1181,8 @@ export interface BuildRegistryExtras {
   allowedSkills?: readonly string[]
   /** 仅当前入站消息已由后端验证为 Owner 私聊时，临时注册自我提示词管理工具。 */
   ownerPromptTools?: { ownerId: string; botAdmins: readonly string[]; fallbackPrompt: string; sendGroupMessage: (groupId: string, message: string) => Promise<{ ok: boolean; messageId?: string; error?: string }> }
+  /** 仅当前入站消息已由后端验证为 Owner 私聊时，同时注册 Control Plane V2.0 自然语言管理工具。 */
+  includeOwnerControlTools?: boolean
 }
 
 const migratedArtifactDbs = new WeakSet<object>()
@@ -1389,6 +1414,9 @@ export async function buildRegistry(
       extras.ownerPromptTools.fallbackPrompt,
       extras.ownerPromptTools.sendGroupMessage,
     ))
+  }
+  if (extras?.includeOwnerControlTools) {
+    enabled.push(...createOwnerControlPlaneTools(ctx))
   }
 
   return createToolRegistry(enabled)

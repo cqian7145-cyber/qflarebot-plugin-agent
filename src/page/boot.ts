@@ -25,7 +25,7 @@ function showSkeleton() {
   $('memoryList').innerHTML = skeletonHtml(3)
   $('mcpServerList').innerHTML = skeletonHtml(2)
   $('mcpToolList').innerHTML = skeletonHtml(2)
-  for (const id of ['convRows', 'scheduleRows', 'auditRows', 'stats', 'profileRows', 'mcpLogRows']) {
+  for (const id of ['convRows', 'scheduleRows', 'controlAuditRows', 'auditRows', 'stats', 'profileRows', 'mcpLogRows']) {
     $(id).innerHTML = '<tr><td colspan="5">' + skeletonHtml(2) + '</td></tr>'
   }
   notifyResize()
@@ -348,6 +348,7 @@ function bindEvents() {
   })
 
   $('addSkill').addEventListener('click', () => void openSkillEditor())
+  $('addTaskBtn').addEventListener('click', () => void openTaskModal())
   $('resetAll').addEventListener('click', () => void resetAll())
 
   // 长期记忆面板事件

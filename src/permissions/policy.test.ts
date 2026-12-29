@@ -58,13 +58,13 @@ function tool(overrides: Partial<ToolDefinition> = {}): ToolDefinition {
 }
 
 describe('resolveDefaultPolicy（照搬原文的角色基线）', () => {
-  it('群主与管理员是 level 4，几乎全开', () => {
+  it('群主与管理员是 level 4，但不隐式授予跨会话 message:send', () => {
     for (const role of ['owner', 'admin'] as const) {
       const policy = resolveDefaultPolicy(context({ actorRole: role }))
       expect(policy.maxLevel).toBe(4)
       expect(policy.scopes).toContain('http:request')
       expect(policy.scopes).toContain('schedule:write')
-      expect(policy.scopes).toContain('message:send')
+      expect(policy.scopes).not.toContain('message:send')
     }
   })
 
@@ -105,12 +105,19 @@ describe('resolveDefaultPolicy（照搬原文的角色基线）', () => {
   })
 
   it('经过 Owner 双重验证后，Owner 私聊获得 level 4 和 message:send', async () => {
-    const policy = resolveDefaultPolicy(context({ actorRole: 'owner', scene: 'c2c' }))
+    const ownerCtx = context({
+      actorRole: 'owner',
+      principalRole: 'BOT_OWNER',
+      isVerifiedOwnerDirect: true,
+      scene: 'c2c',
+    })
+    const policy = resolveDefaultPolicy(ownerCtx)
     expect(policy.maxLevel).toBe(4)
     expect(policy.scopes).toContain('message:send')
+    expect(policy.scopes).toContain('control:manage')
 
     const check = await checkToolPolicy(
-      context({ actorRole: 'owner', scene: 'c2c' }),
+      ownerCtx,
       { level: 4, scopes: ['message:send'] },
     )
     expect(check.allowed).toBe(true)

@@ -93,8 +93,121 @@ function renderData() {
   renderTable(
     $('scheduleRows'),
     state.schedules ?? [],
-    [{ key: 'dueAtLocal' }, { key: 'conversation' }, { key: 'prompt' }, { key: 'repeatText' }],
-    '没有待触发的定时任务',
+    [
+      {
+        key: 'name',
+        render: (row) => {
+          const wrap = document.createElement('div')
+          const title = document.createElement('div')
+          title.style.fontWeight = '600'
+          title.textContent = row.name || row.prompt?.slice(0, 32) || row.id
+          wrap.appendChild(title)
+          if (row.name && row.prompt) {
+            const sub = document.createElement('div')
+            sub.className = 'qb-muted'
+            sub.style.fontSize = 'var(--qb-text-xs)'
+            sub.textContent = row.prompt.slice(0, 60)
+            wrap.appendChild(sub)
+          }
+          return wrap
+        },
+      },
+      {
+        key: 'schedule',
+        render: (row) => {
+          const wrap = document.createElement('div')
+          const main = document.createElement('div')
+          main.textContent = row.cronExpr ? row.cronExpr : (row.dueAtLocal ?? '')
+          wrap.appendChild(main)
+          const sub = document.createElement('div')
+          sub.className = 'qb-muted'
+          sub.style.fontSize = 'var(--qb-text-xs)'
+          sub.textContent = (row.timezone || state.config.timezone || '') + (row.dueAtLocal && row.cronExpr ? ' · 下次 ' + row.dueAtLocal : '')
+          wrap.appendChild(sub)
+          return wrap
+        },
+      },
+      {
+        key: 'delivery',
+        render: (row) => {
+          if (row.delivery?.enabled && row.delivery?.targetId) {
+            return row.delivery.scene + ':' + row.delivery.targetId + ' (' + (row.delivery.format || 'markdown') + ')'
+          }
+          return row.conversation || '本会话'
+        },
+      },
+      {
+        key: 'status',
+        render: (row) => {
+          const wrap = document.createElement('div')
+          const badge = document.createElement('span')
+          const isActive = row.enabled !== false && row.status !== 'paused'
+          badge.className = 'badge ' + (isActive ? 'badge--success' : '')
+          badge.textContent = isActive ? '启用' : '暂停'
+          wrap.appendChild(badge)
+          if ((row.consecutiveFailures ?? 0) > 0) {
+            const fail = document.createElement('span')
+            fail.className = 'badge badge--danger'
+            fail.style.marginLeft = '4px'
+            fail.textContent = '失败 ' + row.consecutiveFailures
+            wrap.appendChild(fail)
+          }
+          if (row.lastDeliveryAtLocal) {
+            const sub = document.createElement('div')
+            sub.className = 'qb-muted'
+            sub.style.fontSize = 'var(--qb-text-xs)'
+            sub.textContent = '上次投递 ' + row.lastDeliveryAtLocal
+            wrap.appendChild(sub)
+          }
+          return wrap
+        },
+      },
+      {
+        key: 'ops',
+        render: (row) => {
+          const bar = document.createElement('div')
+          bar.style.display = 'flex'
+          bar.style.gap = '4px'
+          bar.style.flexWrap = 'wrap'
+          const mk = (label, onClick) => {
+            const b = document.createElement('button')
+            b.className = 'qb-btn'
+            b.type = 'button'
+            b.textContent = label
+            b.addEventListener('click', () => void onClick())
+            return b
+          }
+          const isActive = row.enabled !== false && row.status !== 'paused'
+          bar.appendChild(mk('执行', () => triggerTask(row.id)))
+          bar.appendChild(mk(isActive ? '暂停' : '恢复', () => toggleTask(row.id, !isActive)))
+          bar.appendChild(mk('历史', () => openTaskRuns(row)))
+          bar.appendChild(mk('取消', () => cancelTask(row)))
+          return bar
+        },
+      },
+    ],
+    '没有定时任务，点击右上角「新建任务」创建结构化自动化任务',
+  )
+
+  renderTable(
+    $('controlAuditRows'),
+    state.controlAudits ?? [],
+    [
+      { key: 'createdAtLocal' },
+      { key: 'entrypoint' },
+      { key: 'operation' },
+      { key: 'targetId', render: (row) => row.targetId || row.targetType || '-' },
+      {
+        key: 'status',
+        render: (row) => {
+          const badge = document.createElement('span')
+          badge.className = 'badge ' + (row.status === 'success' ? 'badge--success' : 'badge--danger')
+          badge.textContent = row.status
+          return badge
+        },
+      },
+    ],
+    '暂无控制平面审计记录',
   )
 
   $('auditHint').textContent = state.config.enable_audit
@@ -149,6 +262,173 @@ function renderData() {
   notifyResize()
 }
 
+async function triggerTask(id) {
+  try {
+    const res = await postJson('/api/tasks/' + encodeURIComponent(id) + '/trigger', {})
+    const status = res.data?.status ?? 'done'
+    notify('已触发执行：' + status, status === 'DELIVERED' || status === 'GENERATED' ? 'success' : 'warning')
+    await load()
+  } catch (e) {
+    notify('执行失败：' + e.message, 'error')
+  }
+}
+
+async function toggleTask(id, enable) {
+  try {
+    await postJson('/api/tasks/' + encodeURIComponent(id) + (enable ? '/resume' : '/pause'), {})
+    notify(enable ? '任务已恢复' : '任务已暂停', 'success')
+    await load()
+  } catch (e) {
+    notify('操作失败：' + e.message, 'error')
+  }
+}
+
+async function cancelTask(row) {
+  const ok = await confirmAction({
+    title: '取消定时任务',
+    text: '确定要取消任务「' + (row.name || row.id) + '」吗？取消后不再自动执行。',
+    confirmText: '取消任务',
+    danger: true,
+  })
+  if (!ok) return
+  try {
+    await request('/api/tasks/' + encodeURIComponent(row.id), { method: 'DELETE' })
+    notify('任务已取消', 'success')
+    await load()
+  } catch (e) {
+    notify('取消失败：' + e.message, 'error')
+  }
+}
+
+async function openTaskRuns(row) {
+  let runs = []
+  try {
+    const res = await get('/api/tasks/' + encodeURIComponent(row.id) + '/runs')
+    runs = res.data ?? []
+  } catch (e) {
+    notify('读取历史失败：' + e.message, 'error')
+    return
+  }
+  const mask = document.createElement('div')
+  mask.className = 'modal-mask'
+  mask.innerHTML =
+    '<div class="modal" role="dialog" aria-modal="true" aria-label="任务运行历史" style="width: min(100%, 44rem)">' +
+      '<h3>任务运行历史：' + esc(row.name || row.id) + '</h3>' +
+      '<div id="taskRunsBody" style="max-height: 24rem; overflow: auto"></div>' +
+      '<div class="modal-actions" style="margin-top: var(--qb-space-4)">' +
+        '<button class="qb-btn" data-act="cancel" type="button">关闭</button>' +
+      '</div>' +
+    '</div>'
+  document.body.appendChild(mask)
+  const container = mask.querySelector('#taskRunsBody')
+  if (!runs.length) {
+    const p = document.createElement('p')
+    p.className = 'qb-muted'
+    p.textContent = '暂无运行记录'
+    container.appendChild(p)
+  } else {
+    for (const run of runs) {
+      const card = document.createElement('div')
+      card.style.cssText = 'border: 1px solid var(--qb-border); border-radius: 8px; padding: 10px; margin-bottom: 8px'
+      const top = document.createElement('div')
+      top.style.cssText = 'display: flex; justify-content: space-between; align-items: center; gap: 8px'
+      const badge = document.createElement('span')
+      badge.className = 'badge ' + (run.status === 'DELIVERED' || run.status === 'GENERATED' ? 'badge--success' : 'badge--danger')
+      badge.textContent = run.status
+      top.appendChild(badge)
+      if (run.status === 'DELIVERY_FAILED') {
+        const btn = document.createElement('button')
+        btn.className = 'qb-btn'
+        btn.type = 'button'
+        btn.textContent = '仅重投'
+        btn.addEventListener('click', async () => {
+          try {
+            await postJson('/api/tasks/' + encodeURIComponent(row.id) + '/redeliver', { runId: run.id })
+            notify('已重新投递保存内容', 'success')
+            mask.remove()
+            await load()
+          } catch (e) {
+            notify('重投失败：' + e.message, 'error')
+          }
+        })
+        top.appendChild(btn)
+      }
+      card.appendChild(top)
+      const info = document.createElement('p')
+      info.className = 'qb-muted'
+      info.style.cssText = 'font-size: var(--qb-text-xs); margin: 4px 0 0'
+      info.textContent = 'run=' + run.id + (run.last_message_id ? ' · msgId=' + run.last_message_id : '') + (run.error_message ? ' · 错误：' + run.error_message : '')
+      card.appendChild(info)
+      container.appendChild(card)
+    }
+  }
+  const release = trapFocus(mask)
+  const close = () => { document.removeEventListener('keydown', onKey); release(); mask.remove(); notifyResize() }
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close() } }
+  document.addEventListener('keydown', onKey)
+  mask.addEventListener('click', (e) => {
+    if (e.target === mask || e.target?.dataset?.act === 'cancel') close()
+  })
+}
+
+async function openTaskModal() {
+  const mask = document.createElement('div')
+  mask.className = 'modal-mask'
+  mask.innerHTML =
+    '<div class="modal" role="dialog" aria-modal="true" aria-label="新建定时任务" style="width: min(100%, 38rem)">' +
+      '<h3>新建结构化定时任务</h3>' +
+      '<p>Prompt 只描述生成内容；后端会按设定目标和格式自动投递，无需在提示词里写发送工具。</p>' +
+      '<div class="field"><label for="taskName">任务名称</label><input class="qb-input" id="taskName" placeholder="例如：小满·全球情报晚报" /></div>' +
+      '<div class="field"><label for="taskCron">Cron 表达式（5 字段）</label><input class="qb-input mono-input" id="taskCron" value="0 18 * * *" /></div>' +
+      '<div class="field"><label for="taskTz">时区</label><input class="qb-input mono-input" id="taskTz" value="' + esc(state.config.timezone || 'Asia/Shanghai') + '" /></div>' +
+      '<div class="field"><label for="taskPrompt">内容生成提示词</label><textarea class="qb-textarea" id="taskPrompt" placeholder="搜索并生成今日全球情报晚报"></textarea></div>' +
+      '<div class="field"><label for="taskScene">投递场景</label><select class="qb-input" id="taskScene"><option value="group">QQ 群 (group)</option><option value="c2c">QQ 私聊 (c2c)</option></select></div>' +
+      '<div class="field"><label for="taskTarget">投递目标 OpenID</label><input class="qb-input mono-input" id="taskTarget" placeholder="group_openid 或 user_openid" /></div>' +
+      '<div class="field"><label for="taskFormat">投递格式</label><select class="qb-input" id="taskFormat"><option value="markdown">Markdown</option><option value="text">纯文本</option></select></div>' +
+      '<p class="qb-muted" style="font-size: var(--qb-text-xs)" id="taskErr" role="alert"></p>' +
+      '<div class="modal-actions" style="margin-top: var(--qb-space-4)">' +
+        '<button class="qb-btn" data-act="cancel" type="button">取消</button>' +
+        '<button class="qb-btn qb-btn--primary" data-act="save" type="button">创建</button>' +
+      '</div>' +
+    '</div>'
+  document.body.appendChild(mask)
+  const release = trapFocus(mask)
+  const close = () => { document.removeEventListener('keydown', onKey); release(); mask.remove(); notifyResize() }
+  const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close() } }
+  document.addEventListener('keydown', onKey)
+  mask.addEventListener('click', async (e) => {
+    const act = e.target?.dataset?.act
+    if (act === 'cancel' || e.target === mask) return close()
+    if (act !== 'save') return
+    const prompt = mask.querySelector('#taskPrompt').value.trim()
+    const targetId = mask.querySelector('#taskTarget').value.trim()
+    if (!prompt || !targetId) {
+      mask.querySelector('#taskErr').textContent = '请填写任务提示词和投递目标 OpenID'
+      return
+    }
+    try {
+      await postJson('/api/tasks', {
+        name: mask.querySelector('#taskName').value.trim(),
+        cron: mask.querySelector('#taskCron').value.trim(),
+        timezone: mask.querySelector('#taskTz').value.trim() || 'Asia/Shanghai',
+        prompt,
+        delivery: {
+          enabled: true,
+          scene: mask.querySelector('#taskScene').value,
+          targetId,
+          format: mask.querySelector('#taskFormat').value,
+          retryLimit: 3,
+        },
+      })
+      close()
+      notify('定时任务已创建', 'success')
+      await load()
+    } catch (err) {
+      mask.querySelector('#taskErr').textContent = '创建失败：' + err.message
+    }
+  })
+}
+
 async function bindPersona(conversation, persona) {
   try {
     await postJson('/api/persona', { conversation, persona })
@@ -163,12 +443,22 @@ async function bindPersona(conversation, persona) {
 
 function renderConfig(keepPrompt = false) {
   const c = state.config
+  const p = state.prompt ?? {}
 
   if (!keepPrompt) $('promptBox').value = c.system_prompt ?? ''
-  // 「已改」由徽标统一表达，这里只说来源，不重复
-  $('promptState').textContent = isOverridden('system_prompt')
-    ? '本页的这份覆盖了插件配置里的值，点标题旁的 × 可恢复'
-    : '来自插件配置'
+  const badge = $('promptSourceBadge')
+  if (badge) {
+    badge.textContent = p.source === 'd1'
+      ? 'D1 v' + (p.version ?? '?')
+      : p.source === 'kv'
+        ? 'KV 覆盖'
+        : '插件配置'
+  }
+  $('promptState').textContent = p.source === 'd1'
+    ? '当前生效版本：D1 v' + (p.version ?? '?') + (p.createdAtLocal ? ' · ' + p.createdAtLocal : '')
+    : p.source === 'kv'
+      ? '当前来自 KV 覆盖；保存后将统一写入 D1 版本库'
+      : '来自插件配置'
 
   if (!localEdits.has('wake_prefix')) $('wakePrefix').value = c.wake_prefix ?? '/'
   if (!localEdits.has('friend_needs_wake_prefix')) setSwitch($('friendPrefix'), c.friend_needs_wake_prefix)

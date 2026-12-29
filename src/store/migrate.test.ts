@@ -65,6 +65,40 @@ function createLegacyDb(): ReturnType<typeof createTestDb> {
       ),
     ),
   )
+  t.raw.exec(
+    flattenForExec(
+      scopeSql(
+        `CREATE TABLE IF NOT EXISTS {schedules} (
+           id TEXT PRIMARY KEY,
+           conversation TEXT NOT NULL,
+           scene TEXT NOT NULL,
+           target_id TEXT NOT NULL,
+           prompt TEXT NOT NULL,
+           due_at INTEGER NOT NULL,
+           repeat_seconds INTEGER,
+           status TEXT NOT NULL DEFAULT 'active',
+           created_by TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           last_run_at INTEGER
+         ) WITHOUT ROWID`,
+        t.prefix,
+      ),
+    ),
+  )
+  t.raw.exec(
+    flattenForExec(
+      scopeSql(
+        `CREATE TABLE IF NOT EXISTS {admin_prompt_versions} (
+           version INTEGER PRIMARY KEY,
+           content TEXT NOT NULL,
+           created_by TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           proposal_id TEXT UNIQUE
+         ) WITHOUT ROWID`,
+        t.prefix,
+      ),
+    ),
+  )
   return t
 }
 
@@ -206,11 +240,7 @@ describe('ensureColumnMigrations（真实 SQLite）', () => {
     const first = await ensureColumnMigrations(t.db, recordingLogger())
     const second = await ensureColumnMigrations(t.db, recordingLogger())
 
-    expect(first.added).toEqual([
-      'tool_settings.config_json',
-      'tool_settings.enabled_json',
-      'daily_stats.cached_tokens',
-    ])
+    expect(first.added).toEqual(COLUMN_MIGRATIONS.map((m) => `${m.table}.${m.column}`))
     expect(second.added).toEqual([])
     expect(second.present).toContain('tool_settings.config_json')
     expect(columnsOf(t, 'tool_settings').filter((name) => name === 'config_json')).toHaveLength(1)

@@ -239,6 +239,81 @@
       "method": "POST",
       "path": "/api/mcp/tools/:id",
       "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/prompt",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/prompt",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/prompt/rollback",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/prompt/reset",
+      "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tasks",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks/:id",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks/:id/pause",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks/:id/resume",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks/:id/trigger",
+      "auth": "admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks/:id/redeliver",
+      "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/tasks/:id/runs",
+      "auth": "admin"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/tasks/:id",
+      "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/audit",
+      "auth": "admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/runtime/status",
+      "auth": "admin"
     }
   ],
   "hasMiddleware": false,

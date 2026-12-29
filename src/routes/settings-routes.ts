@@ -1,24 +1,32 @@
 /**
- * 配置、人格与连通性测试
+ * 配置、人格与连通性测试（已接入 Control Plane V2.0 PromptService 与强制审计）
  *
- * 页面里改配置、切默认人格、测模型连通性。
- *
- * 页面拿的是**本插件的桥接令牌**，调不了宿主的 `/admin/*`，所以配置改动写进
- * 插件自己的 KV 覆盖层（`runtime-config.ts`），运行时用 `resolveConfig()` 合并。
+ * - `system_prompt` 通过统一 `PromptService` 原子写入 D1 版本库，避免与 KV 双源冲突；
+ * - 安全敏感字段（`owner_user_id`）禁止通过本接口写入 KV 覆盖；
+ * - 每次配置 / 人格变更均强制写入 `{control_audit}`（自动脱敏）。
  */
 import type { Route } from '@qqbot/sdk'
 import type { AgentConfig } from '../config/index.js'
 import type { LLMService } from '../llm/contract.js'
-import { listPersonaBindings, setPersonaBinding } from '../persona.js'
+import { setPersonaBinding } from '../persona.js'
 import {
   clearConfigOverride,
   patchConfigOverride,
-  readConfigOverride,
   type ConfigOverride,
 } from '../runtime-config.js'
 import { resolveConfig } from '../effective-config.js'
+import { isSecuritySensitiveConfigKey, resolvePrincipal } from '../authorization/principal.js'
+import { recordControlAudit } from '../control-plane/audit.js'
+import { PromptService } from '../control-plane/services/prompt.js'
 import { validateConfigField } from './config-validation.js'
-import { formatLocal } from './format.js'
+
+async function safeAudit(
+  ctx: Parameters<Route<AgentConfig>['handler']>[0]['ctx'],
+  entry: Parameters<typeof recordControlAudit>[1],
+): Promise<void> {
+  if (!ctx.db || typeof ctx.db.run !== 'function') return
+  await recordControlAudit(ctx.db, entry).catch(() => undefined)
+}
 
 export function createSettingsRoutes(): Route<AgentConfig>[] {
   return [
@@ -27,49 +35,76 @@ export function createSettingsRoutes(): Route<AgentConfig>[] {
       path: '/api/settings',
       auth: 'admin',
       handler: async ({ ctx, request }) => {
-        /**
-         * 页面里改任意配置项。
-         *
-         * 宿主面板的插件配置表单写着这些字段，但改一次要去面板、还可能忘记保存；
-         * 页面这块**点一下 / 勾一下立即生效**，写进本插件 KV 的覆盖层
-         * （`src/runtime-config.ts`），运行时按「覆盖 > 插件配置」合并
-         * （`src/effective-config.ts`）。
-         *
-         * 请求体：`{ patch: { <字段>: <值> }, reset?: string[] | true }`
-         * - `patch` 里值为 `null` 表示**清除该项覆盖**、回落到插件配置；
-         * - `reset: true` 清空全部覆盖；`reset: ["字段", …]` 只清指定的。
-         */
-        let body: { patch?: unknown; reset?: unknown }
+        let body: { patch?: unknown; reset?: unknown; expectedPromptVersion?: unknown }
         try {
-          body = (await request.json()) as { patch?: unknown; reset?: unknown }
+          body = (await request.json()) as { patch?: unknown; reset?: unknown; expectedPromptVersion?: unknown }
         } catch {
           return Response.json({ ok: false, error: '请求体不是合法 JSON' }, { status: 400 })
         }
 
+        const principal = resolvePrincipal(
+          { scene: 'admin', userId: 'admin', isAdminPanel: true },
+          ctx.config,
+          ctx.botAdmins ?? [],
+        )
+
         // 全量重置
         if (body.reset === true) {
           await clearConfigOverride(ctx.kv)
+          await safeAudit(ctx, {
+            actorId: principal.userId,
+            actorRole: principal.role,
+            entrypoint: 'dashboard',
+            operation: 'settings.reset_all',
+            targetType: 'config',
+            targetId: 'override',
+            status: 'success',
+          })
           return Response.json({ ok: true, reset: true })
         }
 
         const config = await resolveConfig(ctx)
         const patch: ConfigOverride = {}
+        let systemPromptUpdate: string | null | undefined
 
         if (body.patch !== undefined) {
           if (!body.patch || typeof body.patch !== 'object' || Array.isArray(body.patch)) {
             return Response.json({ ok: false, error: 'patch 必须是对象' }, { status: 400 })
           }
           for (const [key, value] of Object.entries(body.patch as Record<string, unknown>)) {
+            if (isSecuritySensitiveConfigKey(key)) {
+              await safeAudit(ctx, {
+                actorId: principal.userId,
+                actorRole: principal.role,
+                entrypoint: 'dashboard',
+                operation: 'settings.update',
+                targetType: 'config',
+                targetId: key,
+                status: 'denied',
+                errorCode: 'security_sensitive_field',
+                errorMessage: '禁止通过运行期 KV 覆盖安全敏感字段',
+              })
+              return Response.json(
+                { ok: false, error: `${key} 属于安全敏感配置，禁止通过运行期 KV 覆盖修改；请在宿主插件配置表单中修改。` },
+                { status: 400 },
+              )
+            }
             if (value === null) {
               if (!(key in config) && key !== 'personas') {
                 return Response.json({ ok: false, error: `未知配置项：${key}` }, { status: 400 })
               }
-              // null = 清除该项覆盖
+              if (key === 'system_prompt') {
+                systemPromptUpdate = null
+              }
               patch[key as keyof AgentConfig] = undefined
               continue
             }
             const invalid = validateConfigField(key, value, ctx, config)
             if (invalid) return Response.json({ ok: false, error: invalid }, { status: 400 })
+            if (key === 'system_prompt' && typeof value === 'string') {
+              systemPromptUpdate = value
+              continue
+            }
             patch[key as keyof AgentConfig] = value as never
           }
         }
@@ -77,13 +112,76 @@ export function createSettingsRoutes(): Route<AgentConfig>[] {
         // 指定字段重置
         if (Array.isArray(body.reset)) {
           for (const key of body.reset) {
-            if (typeof key === 'string') patch[key as keyof AgentConfig] = undefined
+            if (typeof key !== 'string' || isSecuritySensitiveConfigKey(key)) continue
+            if (key === 'system_prompt') systemPromptUpdate = null
+            patch[key as keyof AgentConfig] = undefined
           }
         }
 
-        // 传插件配置里的原值：改回原值时自动清掉覆盖，避免页面一直标着「已改」
+        // 若包含 system_prompt，统一走 PromptService 写入 D1 版本库（避免 D1 遮蔽 KV）
+        let promptResult: { version: number | null; source: string } | undefined
+        if (systemPromptUpdate !== undefined && ctx.db && typeof ctx.db.run === 'function') {
+          const promptSvc = new PromptService(ctx)
+          if (systemPromptUpdate === null) {
+            await promptSvc.reset().catch(() => undefined)
+            const nextPrompt = await promptSvc.getEffective()
+            promptResult = { version: nextPrompt.version, source: nextPrompt.source }
+          } else if (systemPromptUpdate.trim()) {
+            const expectedVersion =
+              body.expectedPromptVersion === null
+                ? null
+                : typeof body.expectedPromptVersion === 'number'
+                  ? body.expectedPromptVersion
+                  : undefined
+            try {
+              const { saved } = await promptSvc.update({
+                content: systemPromptUpdate,
+                actorId: principal.userId,
+                reason: '通过控制面板保存系统提示词',
+                ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+              })
+              promptResult = { version: saved.version, source: 'd1' }
+              // 同步清理旧 KV system_prompt 覆盖，消除双源漂移
+              patch.system_prompt = undefined
+            } catch (error) {
+              const code = (error as { code?: string })?.code
+              return Response.json(
+                {
+                  ok: false,
+                  error: error instanceof Error ? error.message : String(error),
+                  ...(code ? { code } : {}),
+                },
+                { status: code === 'version_conflict' ? 409 : 400 },
+              )
+            }
+          } else {
+            // 空字符串表示清空覆盖回退默认
+            await promptSvc.reset().catch(() => undefined)
+            patch.system_prompt = ''
+          }
+        } else if (typeof systemPromptUpdate === 'string') {
+          patch.system_prompt = systemPromptUpdate
+        }
+
         const next = await patchConfigOverride(ctx.kv, patch, ctx.config)
-        return Response.json({ ok: true, overriddenKeys: Object.keys(next) })
+        await safeAudit(ctx, {
+          actorId: principal.userId,
+          actorRole: principal.role,
+          entrypoint: 'dashboard',
+          operation: 'settings.update',
+          targetType: 'config',
+          targetId: Object.keys({ ...patch, ...(systemPromptUpdate !== undefined ? { system_prompt: true } : {}) }).join(','),
+          after: {
+            keys: Object.keys(patch),
+            ...(promptResult ? { prompt: promptResult } : {}),
+          },
+          status: 'success',
+        })
+        return Response.json({
+          ok: true,
+          overriddenKeys: Object.keys(next),
+          ...(promptResult ? { prompt: promptResult } : {}),
+        })
       },
     },
 
@@ -92,7 +190,6 @@ export function createSettingsRoutes(): Route<AgentConfig>[] {
       path: '/api/persona',
       auth: 'admin',
       handler: async ({ ctx, request }) => {
-        // 会话管理：管理页把某个会话切到另一套人格（宿主面板没有这个概念）
         let body: { conversation?: unknown; persona?: unknown }
         try {
           body = (await request.json()) as { conversation?: unknown; persona?: unknown }
@@ -110,6 +207,16 @@ export function createSettingsRoutes(): Route<AgentConfig>[] {
         }
 
         await setPersonaBinding(ctx.db, conversation, persona || undefined)
+        await safeAudit(ctx, {
+          actorId: 'admin',
+          actorRole: 'BOT_ADMIN',
+          entrypoint: 'dashboard',
+          operation: 'persona.bind',
+          targetType: 'persona_binding',
+          targetId: conversation,
+          after: { conversation, persona: persona || null },
+          status: 'success',
+        })
         return Response.json({ ok: true, conversation, persona: persona || null })
       },
     },
@@ -138,9 +245,5 @@ export function createSettingsRoutes(): Route<AgentConfig>[] {
         }
       },
     },
-
-    // ---------------------------------------------------------------- 工具栏
-    //
-    // 返回**未过滤**的完整工具列表：被关掉的工具也要出现，否则页面上就再也
   ]
 }

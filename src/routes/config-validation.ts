@@ -6,6 +6,7 @@
  * 才炸一个看不懂的错误。
  */
 import type { AgentConfig } from '../config/index.js'
+import { isSecuritySensitiveConfigKey } from '../authorization/principal.js'
 
 export function validateConfigField(
   key: string,
@@ -13,6 +14,9 @@ export function validateConfigField(
   ctx: { service: <T>(name: string) => T; kv: unknown },
   config: AgentConfig,
 ): string | null {
+  if (isSecuritySensitiveConfigKey(key)) {
+    return `${key} 属于安全敏感配置，禁止通过运行期 KV 覆盖修改；请在宿主插件配置表单中修改。`
+  }
   /** 数值字段的上下限，与 configSchema 保持一致 */
   const RANGES: Record<string, [number, number]> = {
     max_model_steps: [1, 30],
@@ -40,7 +44,6 @@ export function validateConfigField(
   const STRINGS = [
     'model',
     'system_prompt',
-    'owner_user_id',
     'default_persona',
     'wake_prefix',
     'timezone',

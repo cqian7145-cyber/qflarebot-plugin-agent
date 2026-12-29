@@ -131,9 +131,13 @@ describe('overview 契约', () => {
 })
 
 describe('配置校验与 /api/settings / /api/test 健壮性', () => {
-  it('defaultConfig 中的每一个字段都被 validateConfigField 覆盖，且拒绝非法类型/枚举', () => {
+  it('defaultConfig 中的每一个普通字段都被 validateConfigField 覆盖，安全敏感字段拒绝 KV 覆盖', () => {
     const stubCtx = { service: () => { throw new Error('unused') }, kv: {} }
     for (const [key, value] of Object.entries(defaultConfig)) {
+      if (key === 'owner_user_id') {
+        expect(validateConfigField(key, value, stubCtx, defaultConfig), key).toContain('安全敏感配置')
+        continue
+      }
       expect(validateConfigField(key, value, stubCtx, defaultConfig), key).toBeNull()
     }
     expect(validateConfigField('isolate_sessions', 'yes', stubCtx, defaultConfig)).toBeTruthy()

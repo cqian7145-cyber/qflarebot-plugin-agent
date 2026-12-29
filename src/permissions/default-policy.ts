@@ -1,92 +1,134 @@
 /**
- * 默认权限策略。照搬 serverless-agent 的 `src/permissions/default-policy.ts`（43 行）。
+ * 默认权限策略（V2.0 RBAC + Capability-based 授权）。
  *
- * 核心设计：**按角色给基线**，再用 D1 里的策略表叠加。
- * 没配任何策略时也能跑——群成员能读写工作区，群主与管理员几乎全开，
- * 定时任务以 owner 级运行。
- *
- * 与原文的最大差异：原文只有「角色」一个维度，而 QQ 的单聊**没有群角色**
- * （`memberRole` 为 undefined）。所以这里再按 `scene` 补一档：单聊 / 频道私信
- * 按 1:1 信道给可用基线，群里角色未知才按陌生人保守处理。
- * 另外原文有 `phone:*`（RayNeo 硬件），这里换成本插件实际有的 scope。
+ * 严格区分不同身份主体，避免把群主/群管理员/定时任务混淆为 Bot Owner：
+ * - `BOT_OWNER`（仅已验证 Owner 私聊）：level 4 + 含 `message:send`、`control:manage`
+ * - `BOT_ADMIN`：level 4 + 常规管理 scope（不含 `message:send`）
+ * - `GROUP_OWNER` / `GROUP_ADMIN`：level 4 + 群内工具 scope（不含跨会话主动发消息 `message:send`）
+ * - `SCHEDULER`：
+ *   - 携带经过后端重新校验的 `context.taskAuthority` 时，严格使用「创建时授权 ∩ 当前有效授权」；
+ *   - 禁止通过 Scheduler 隐式提升为通用 Owner 或绕过投递引擎直接获取 `message:send`。
+ * - `DIRECT_USER`（普通私聊）：level 3 + `DIRECT_CHAT_SCOPES`
+ * - `GROUP_MEMBER`：level 2 + `MEMBER_SCOPES`
+ * - `UNKNOWN`：level 1 + 只读 `workspace:read`
  */
-import type { PermissionLevel } from '../tools/types.js'
-import type { ToolExecutionContext } from '../tools/types.js'
+import type { PermissionLevel, ToolExecutionContext } from '../tools/types.js'
 import type { ResolvedPolicy } from './policy-types.js'
 
-/** 群主与管理员：几乎全开 */
-const OWNER_SCOPES = [
+/** 仅经过后端验证的 Bot Owner（私聊）：允许控制平面管理与主动消息发送 */
+export const BOT_OWNER_SCOPES = [
   'workspace:read',
   'workspace:write',
   'web:search',
   'http:request',
   'schedule:read',
   'schedule:write',
-  // 插件提供的工具。用**通用 scope** 而不是 `plugin:<名字>`：
-  // 后者不在任何角色基线里，等于插件注册了工具却永远调不到。
-  // 各插件之间的权限差异由工具自己声明的 level 表达，不需要每个插件一个 scope。
   'plugin:use',
-  // 仅已验证 Owner 的 level-4 私聊工具可使用；普通私聊仍是 level 3。
   'message:send',
-]
+  'control:manage',
+] as const
 
-/** 普通成员：只能读写工作区，不能建定时任务、不能发任意 HTTP */
-const MEMBER_SCOPES = ['workspace:read', 'workspace:write', 'plugin:use']
+/** 群主与群管理员 / 普通 Bot Admin：不隐式授予跨会话主动发送 `message:send` */
+export const GROUP_ADMIN_SCOPES = [
+  'workspace:read',
+  'workspace:write',
+  'web:search',
+  'http:request',
+  'schedule:read',
+  'schedule:write',
+  'plugin:use',
+] as const
+
+/** 定时任务默认安全基线（无授权快照时仅允许生成/查询，不授予跨会话 message:send 或 control:manage） */
+export const SCHEDULER_SAFE_SCOPES = [
+  'workspace:read',
+  'workspace:write',
+  'web:search',
+  'http:request',
+  'schedule:read',
+  'schedule:write',
+  'plugin:use',
+] as const
+
+/** 普通成员：只能读写工作区与使用已授权插件工具 */
+export const MEMBER_SCOPES = ['workspace:read', 'workspace:write', 'plugin:use'] as const
 
 /**
  * 单聊（1:1 信道）用户的基线：能读写工作区，也能建定时任务、发 HTTP。
- *
- * 为什么给这么宽：能私聊机器人，说明对方要么把机器人加到了好友、要么是机器人
- * 主动发起过的会话——这是一条**已建立的点对点信道**，不是公开群。
- * 把单聊用户当陌生人（只给 level 1）会让最典型的单聊用法全部 `permission_denied`：
- * 「提醒我三小时后…」（`schedule.create` 是 level 3）、`http.request`、
- * `vfs.write_file` 全都用不了，连 Bot 管理员也一样。
- *
- * 档位取 level 3 而不是 4：单聊用户不是群主/管理员，不该顺手拿到群管理那档；
- * 只是「能正常干活」的最低档。需要更宽的照旧走 D1 策略表放宽。
  */
-const DIRECT_CHAT_SCOPES = [
+export const DIRECT_CHAT_SCOPES = [
   'workspace:read',
   'workspace:write',
   'schedule:read',
   'schedule:write',
   'http:request',
   'plugin:use',
-]
+] as const
 
 /** 陌生人（群里角色未知）：只读 */
-const UNKNOWN_SCOPES = ['workspace:read']
+export const UNKNOWN_SCOPES = ['workspace:read'] as const
 
-/**
- * 单聊 / 频道私信的 scene 值（见 `types.ts` 的 `ReplyScene`）。
- *
- * `guild_dm` 也是私信（QQ 频道的私信），权限语义与 `c2c` 一致；
- * `guild` 是频道公开帖，按群聊保守处理。
- */
 const DIRECT_CHAT_SCENES = ['c2c', 'guild_dm']
 
 export function resolveDefaultPolicy(context: ToolExecutionContext): ResolvedPolicy {
-  // 定时任务由系统发起，按 owner 级处理——否则「提醒我」类任务到点会被自己拦下
-  if (context.actorId === 'scheduler') {
-    return policy(3, OWNER_SCOPES, 'default:scheduler')
+  // 1. 定时任务：严格受重校验后的 taskAuthority 交集约束，禁止提升为通用 Owner
+  if (context.principalRole === 'SCHEDULER' || context.actorId === 'scheduler') {
+    if (context.taskAuthority) {
+      // 投递始终由后端 Delivery Engine 执行，不向 Scheduler 模型开放通用 message:send / control:manage
+      const filtered = context.taskAuthority.effectiveCapabilities.filter(
+        (cap) => cap !== 'message:send' && cap !== 'control:manage',
+      )
+      return policy(3, filtered, `task-authority:${context.taskAuthority.creatorRole}:v${context.taskAuthority.policyVersion}`)
+    }
+    return policy(3, [...SCHEDULER_SAFE_SCOPES], 'default:scheduler')
   }
 
+  // 2. 显式 V2.0 principalRole 分发
+  if (context.principalRole === 'BOT_OWNER') {
+    if (context.isVerifiedOwnerDirect || context.scene === 'c2c') {
+      return policy(4, [...BOT_OWNER_SCOPES], 'default:principal:BOT_OWNER:c2c')
+    }
+    // 群聊中的 Owner 不直接暴露跨群管理 / message:send，需回私聊执行
+    return policy(4, [...GROUP_ADMIN_SCOPES], 'default:principal:BOT_OWNER:group')
+  }
+
+  if (context.principalRole === 'BOT_ADMIN') {
+    return policy(4, [...GROUP_ADMIN_SCOPES], 'default:principal:BOT_ADMIN')
+  }
+
+  if (context.principalRole === 'GROUP_OWNER' || context.principalRole === 'GROUP_ADMIN') {
+    return policy(4, [...GROUP_ADMIN_SCOPES], `default:principal:${context.principalRole}`)
+  }
+
+  if (context.principalRole === 'GROUP_MEMBER') {
+    return policy(2, [...MEMBER_SCOPES], 'default:principal:GROUP_MEMBER')
+  }
+
+  if (context.principalRole === 'DIRECT_USER') {
+    return policy(3, [...DIRECT_CHAT_SCOPES], 'default:principal:DIRECT_USER')
+  }
+
+  if (context.principalRole === 'UNKNOWN') {
+    return policy(1, [...UNKNOWN_SCOPES], 'default:principal:UNKNOWN')
+  }
+
+  // 3. 兼容仅传 legacy actorRole 的调用方（群角色不隐式获得 message:send）
   if (context.actorRole === 'owner' || context.actorRole === 'admin') {
-    return policy(4, OWNER_SCOPES, `default:role:${context.actorRole}`)
+    if (context.actorRole === 'owner' && context.isVerifiedOwnerDirect) {
+      return policy(4, [...BOT_OWNER_SCOPES], 'default:verified-owner-direct')
+    }
+    return policy(4, [...GROUP_ADMIN_SCOPES], `default:role:${context.actorRole}`)
   }
 
   if (context.actorRole === 'member') {
-    return policy(2, MEMBER_SCOPES, 'default:role:member')
+    return policy(2, [...MEMBER_SCOPES], 'default:role:member')
   }
 
-  // 单聊没有群角色，`run.ts` 会把 actorRole 兜底成 'unknown'——
-  // 这一档以前也是 level 1，于是单聊里连「提醒我」都建不出来。
-  // 现在按 scene 区分：1:1 信道给可用基线，群里的未知角色仍然只读。
   if (isDirectChat(context.scene)) {
-    return policy(3, DIRECT_CHAT_SCOPES, 'default:direct-chat')
+    return policy(3, [...DIRECT_CHAT_SCOPES], 'default:direct-chat')
   }
 
-  return policy(1, UNKNOWN_SCOPES, 'default:unknown')
+  return policy(1, [...UNKNOWN_SCOPES], 'default:unknown')
 }
 
 function isDirectChat(scene: string): boolean {

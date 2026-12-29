@@ -89,8 +89,8 @@ export const PAGE_HTML_BODY = `
       <section class="qb-card" style="padding: var(--qb-space-4)">
         <div class="card-head">
           <div>
-            <h2 class="card-title">系统提示词</h2>
-            <p class="card-desc">人格提示词会追加在它后面，不覆盖。</p>
+            <h2 class="card-title">系统提示词 <span class="badge" id="promptSourceBadge" style="margin-left: 6px; vertical-align: middle">加载中</span></h2>
+            <p class="card-desc">人格提示词会追加在它后面，不覆盖。保存将原子写入 D1 版本库。</p>
           </div>
           <div class="card-actions">
             <button class="qb-btn qb-btn--primary" id="savePrompt" type="button">保存</button>
@@ -714,13 +714,31 @@ export const PAGE_HTML_BODY = `
         <div class="card-head">
           <div>
             <h2 class="card-title">定时任务 <span class="qb-muted" style="font-size: var(--qb-text-xs)" id="scheduleCount"></span></h2>
-            <p class="card-desc">模型按你的要求建的提醒。</p>
+            <p class="card-desc">自动化中心：执行与投递解耦，支持 Cron 排期、目标回执、暂停恢复与失败仅重投。</p>
+          </div>
+          <div class="card-actions">
+            <button class="qb-btn qb-btn--primary" id="addTaskBtn" type="button">新建任务</button>
           </div>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>触发时间</th><th>会话</th><th>内容</th><th>重复</th></tr></thead>
+            <thead><tr><th>任务 / 内容</th><th>排期</th><th>投递目标</th><th>状态 / 失败</th><th>操作</th></tr></thead>
             <tbody id="scheduleRows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="qb-card" style="padding: var(--qb-space-4)">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">控制平面审计</h2>
+            <p class="card-desc">强制记录高权限管理操作与拒绝访问（独立于普通工具审计开关，自动脱敏）。</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>时间</th><th>入口</th><th>操作</th><th>目标</th><th>状态</th></tr></thead>
+            <tbody id="controlAuditRows"></tbody>
           </table>
         </div>
       </section>

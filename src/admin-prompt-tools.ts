@@ -2,6 +2,9 @@ import type { PluginDB } from '@qqbot/sdk'
 import type { RegisteredTool, ToolExecutionContext } from './tools/types.js'
 import { MAX_SYSTEM_PROMPT_CHARS, createSystemPromptVersion, getActiveSystemPrompt, listSystemPromptVersions } from './admin-prompt-store.js'
 
+import { recordControlAudit } from './control-plane/audit.js'
+import { isVerifiedOwnerPrincipal } from './authorization/principal.js'
+
 export interface SystemPromptProposal {
   id: string
   content: string
@@ -11,7 +14,7 @@ export interface SystemPromptProposal {
   status: string
 }
 
-async function createProposal(
+export async function createSystemPromptProposal(
   db: PluginDB,
   input: { content: string; reason: string; actorId: string },
 ): Promise<SystemPromptProposal> {
@@ -86,9 +89,11 @@ export async function markSystemPromptProposalApplied(db: PluginDB, id: string):
 
 function ownerOnly(context: ToolExecutionContext, ownerId: string, botAdmins: readonly string[]): boolean {
   return context.scene === 'c2c' &&
-    Boolean(ownerId) &&
-    context.actorId === ownerId &&
-    botAdmins.includes(context.actorId)
+    isVerifiedOwnerPrincipal(
+      { scene: context.scene, userId: context.actorId },
+      { owner_user_id: ownerId },
+      botAdmins,
+    )
 }
 
 function denied(): { status: 'permission_denied'; error: { code: string; message: string; retryable: false } } {
@@ -96,6 +101,16 @@ function denied(): { status: 'permission_denied'; error: { code: string; message
     status: 'permission_denied',
     error: { code: 'owner_required', message: '该提示词工具仅允许经过后端验证的 Owner 私聊调用。', retryable: false },
   }
+}
+
+async function safeControlAudit(
+  context: ToolExecutionContext,
+  entry: Parameters<typeof recordControlAudit>[1],
+): Promise<void> {
+  if (!context.db || typeof context.db.run !== 'function') return
+  await recordControlAudit(context.db, entry).catch((error: unknown) => {
+    context.logger.warn('Owner 操作审计写入失败', { error: String(error), operation: entry.operation })
+  })
 }
 
 export type OwnerGroupMessageSender = (groupId: string, message: string) => Promise<{ ok: boolean; messageId?: string; error?: string }>
@@ -132,7 +147,21 @@ export function createOwnerPromptTools(
         if (!canUse(context)) return denied()
         const input = context.input as { content: string; reason: string }
         const current = await getActiveSystemPrompt(context.db)
-        const saved = await createSystemPromptVersion(context.db, input.content, context.actorId)
+        const saved = await createSystemPromptVersion(context.db, input.content, context.actorId, undefined, {
+          reason: input.reason,
+        })
+        await safeControlAudit(context, {
+          actorId: context.actorId,
+          actorRole: 'BOT_OWNER',
+          entrypoint: 'owner_tool',
+          operation: 'prompt.update',
+          targetType: 'prompt',
+          targetId: `v${saved.version}`,
+          before: { version: current?.version ?? null, chars: current?.content.length ?? fallbackPrompt.length },
+          after: { version: saved.version, chars: saved.content.length, reason: input.reason.slice(0, 200) },
+          status: 'success',
+          runId: context.runId,
+        })
         context.logger.info('Owner 通过自然语言更新系统提示词', {
           actorId: context.actorId,
           previousVersion: current?.version ?? null,
@@ -152,7 +181,7 @@ export function createOwnerPromptTools(
       definition: {
         name: 'owner.send_group_message',
         title: '代表 Owner 主动发送 QQ 群消息',
-        description: '仅在当前 QQ 私聊发起者通过 Owner OpenID 与 Bot Admin 双重验证时可用。代表 Owner 向指定 QQ 群主动发送一条纯文本消息。group_id 必须是 QQ 平台提供的 group_openid，不得猜测或从群名推断；message 是完整发送内容。',
+        description: '仅在当前 QQ 私聊发起者通过 Owner OpenID 与 Bot Admin 双重验证时可用。代表 Owner 向指定 QQ 群主动发送一条纯文本消息。group_id 必须是 QQ 平台提供的 group_openid，不得猜测或从群名推断；message 是完整发送内容。注意：定时任务不要把本工具写进 prompt，应使用 task.create / schedule.create 的结构化 delivery 字段由后端自动交付。',
         inputSchema: {
           type: 'object',
           required: ['group_id', 'message'],
@@ -182,10 +211,36 @@ export function createOwnerPromptTools(
           error: { code: 'invalid_input', message: '群 ID 和消息内容不能为空。', retryable: false },
         }
         const result = await sendGroupMessage(groupId, message)
-        if (!result.ok) return {
-          status: 'failed',
-          error: { code: 'qq_send_failed', message: result.error ?? 'QQ 群消息发送失败。', retryable: true },
+        if (!result.ok) {
+          await safeControlAudit(context, {
+            actorId: context.actorId,
+            actorRole: 'BOT_OWNER',
+            entrypoint: 'owner_tool',
+            operation: 'owner.send_group_message',
+            targetType: 'qq_group',
+            targetId: groupId,
+            after: { chars: message.length },
+            status: 'failed',
+            errorCode: 'qq_send_failed',
+            errorMessage: result.error ?? 'QQ 群消息发送失败。',
+            runId: context.runId,
+          })
+          return {
+            status: 'failed',
+            error: { code: 'qq_send_failed', message: result.error ?? 'QQ 群消息发送失败。', retryable: true },
+          }
         }
+        await safeControlAudit(context, {
+          actorId: context.actorId,
+          actorRole: 'BOT_OWNER',
+          entrypoint: 'owner_tool',
+          operation: 'owner.send_group_message',
+          targetType: 'qq_group',
+          targetId: groupId,
+          after: { messageId: result.messageId ?? null, chars: message.length },
+          status: 'success',
+          runId: context.runId,
+        })
         context.logger.info('Owner 授权 Agent 主动发送群消息', {
           actorId: context.actorId,
           groupId,
@@ -204,7 +259,7 @@ export function createOwnerPromptTools(
       definition: {
         name: 'prompt.get',
         title: '读取当前系统提示词',
-        description: '读取当前生效的基础系统提示词版本。仅 Owner 私聊可用。',
+        description: '读取当前生效的基础系统提示词版本与配置来源（d1 / kv / plugin-config）。仅 Owner 私聊可用。',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
         annotations: { readOnlyHint: true },
         permission: { level: 1, scopes: [] },
@@ -217,8 +272,8 @@ export function createOwnerPromptTools(
         return {
           status: 'success',
           output: active
-            ? { version: active.version, content: active.content, createdAt: active.created_at }
-            : { version: null, content: fallbackPrompt, source: 'plugin-config', message: '当前没有 D1 覆盖版本，以下是插件配置中的 system_prompt。' },
+            ? { version: active.version, content: active.content, source: 'd1', createdAt: active.created_at, reason: active.reason ?? '' }
+            : { version: null, content: fallbackPrompt, source: 'plugin-config', message: '当前没有 D1 覆盖版本，以下是当前生效的基础 system_prompt。' },
         }
       },
     },
@@ -246,6 +301,7 @@ export function createOwnerPromptTools(
           version: row.version,
           createdBy: row.created_by,
           createdAt: row.created_at,
+          reason: row.reason ?? '',
           chars: row.content.length,
         })) }
       },
@@ -273,10 +329,21 @@ export function createOwnerPromptTools(
       execute: async (context) => {
         if (!canUse(context)) return denied()
         const input = context.input as { content: string; reason: string }
-        const proposal = await createProposal(context.db, {
+        const proposal = await createSystemPromptProposal(context.db, {
           content: input.content,
           reason: input.reason,
           actorId: context.actorId,
+        })
+        await safeControlAudit(context, {
+          actorId: context.actorId,
+          actorRole: 'BOT_OWNER',
+          entrypoint: 'owner_tool',
+          operation: 'prompt.propose_update',
+          targetType: 'prompt_proposal',
+          targetId: proposal.id,
+          after: { chars: proposal.content.length, reason: proposal.reason },
+          status: 'success',
+          runId: context.runId,
         })
         return {
           status: 'success',

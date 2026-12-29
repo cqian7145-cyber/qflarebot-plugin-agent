@@ -106,6 +106,18 @@ export interface ToolExecutionContext {
   actorId: string
   /** 发起人的群角色，决定默认权限级别 */
   actorRole?: 'owner' | 'admin' | 'member' | 'unknown'
+  /** V2.0 统一身份角色（区分 BOT_OWNER / GROUP_OWNER / GROUP_ADMIN / SCHEDULER 等） */
+  principalRole?: import('../authorization/principal.js').PrincipalRole
+  /** V2.0 是否为经过后端双重验证的 Bot Owner 私聊会话 */
+  isVerifiedOwnerDirect?: boolean
+  /** V2.0 定时任务执行时的有效授权交集（由后端重校验后注入） */
+  taskAuthority?: {
+    creatorId: string
+    creatorRole: string
+    effectiveCapabilities: readonly string[]
+    targetScope: string
+    policyVersion: number
+  }
   scene: string
   targetId: string
   runId: string

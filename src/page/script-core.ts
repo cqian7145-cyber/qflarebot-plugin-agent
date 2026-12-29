@@ -56,6 +56,7 @@ const postJson = (path, body) =>
 
 let state = {
   config: {},
+  prompt: {},
   modelStatus: {},
   personas: {},
   bindings: [],
@@ -65,6 +66,7 @@ let state = {
   mcp: {},
   schedules: [],
   audits: [],
+  controlAudits: [],
   stats: [],
 }
 

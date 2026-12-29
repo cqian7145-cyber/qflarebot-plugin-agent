@@ -74,6 +74,25 @@ export const COLUMN_MIGRATIONS: readonly ColumnMigration[] = [
   { table: 'tool_settings', column: 'enabled_json', definition: `TEXT NOT NULL DEFAULT '[]'` },
   // 统计前缀缓存命中的输入 token，便于排查实际缓存命中率。
   { table: 'daily_stats', column: 'cached_tokens', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // V2.0：结构化定时任务、授权快照、交付配置与运行状态
+  { table: 'schedules', column: 'name', definition: `TEXT NOT NULL DEFAULT ''` },
+  { table: 'schedules', column: 'cron_expr', definition: 'TEXT' },
+  { table: 'schedules', column: 'timezone', definition: `TEXT NOT NULL DEFAULT ''` },
+  { table: 'schedules', column: 'model', definition: 'TEXT' },
+  { table: 'schedules', column: 'allowed_tools_json', definition: `TEXT NOT NULL DEFAULT '[]'` },
+  { table: 'schedules', column: 'skills_json', definition: `TEXT NOT NULL DEFAULT '[]'` },
+  { table: 'schedules', column: 'timeout_ms', definition: 'INTEGER NOT NULL DEFAULT 25000' },
+  { table: 'schedules', column: 'authority_json', definition: `TEXT NOT NULL DEFAULT '{}'` },
+  { table: 'schedules', column: 'delivery_json', definition: `TEXT NOT NULL DEFAULT '{}'` },
+  { table: 'schedules', column: 'enabled', definition: 'INTEGER NOT NULL DEFAULT 1' },
+  { table: 'schedules', column: 'last_success_at', definition: 'INTEGER' },
+  { table: 'schedules', column: 'last_delivery_at', definition: 'INTEGER' },
+  { table: 'schedules', column: 'consecutive_failures', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'schedules', column: 'last_error', definition: 'TEXT' },
+  { table: 'schedules', column: 'updated_at', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // V2.0：系统提示词版本说明与幂等键（SQLite ALTER TABLE 不支持 UNIQUE 约束，新库建表时带 UNIQUE）
+  { table: 'admin_prompt_versions', column: 'reason', definition: `TEXT NOT NULL DEFAULT ''` },
+  { table: 'admin_prompt_versions', column: 'idempotency_key', definition: 'TEXT' },
 ]
 
 /** 补列结果。测试与日志用 */

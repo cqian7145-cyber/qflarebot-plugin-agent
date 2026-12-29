@@ -7,6 +7,7 @@
 import type { PluginDB } from '@qqbot/sdk'
 import type { ReplyScene } from '../types.js'
 import { normalizeToolSettings, type ToolSettings } from '../tools/catalog.js'
+import { nextCronRunAt } from '../automation/cron.js'
 
 export interface ScheduleRow {
   id: string
@@ -20,6 +21,21 @@ export interface ScheduleRow {
   created_by: string
   created_at: number
   last_run_at: number | null
+  name?: string
+  cron_expr?: string | null
+  timezone?: string
+  model?: string | null
+  allowed_tools_json?: string
+  skills_json?: string
+  timeout_ms?: number
+  authority_json?: string
+  delivery_json?: string
+  enabled?: number
+  last_success_at?: number | null
+  last_delivery_at?: number | null
+  consecutive_failures?: number
+  last_error?: string | null
+  updated_at?: number
 }
 
 export async function createSchedule(
@@ -195,12 +211,17 @@ export async function advanceSchedule(
   row: ScheduleRow,
   ranAt: number,
 ): Promise<void> {
-  // 一次性任务（repeat_seconds 为 null）走 done 分支；
-  // 重复任务但间隔坏了，也走 done 分支（停下来，别让 cron 每轮都撞它）
-  const nextDue =
-    row.repeat_seconds === null || row.repeat_seconds === undefined
-      ? null
-      : nextDueAt(row.due_at, row.repeat_seconds, ranAt)
+  let nextDue: number | null = null
+  if (row.cron_expr && row.cron_expr.trim()) {
+    try {
+      nextDue = nextCronRunAt(row.cron_expr.trim(), ranAt, row.timezone || 'Asia/Shanghai')
+    } catch {
+      // Invalid legacy/corrupted cron expression: mark done safely instead of stalling cron
+      nextDue = null
+    }
+  } else if (row.repeat_seconds !== null && row.repeat_seconds !== undefined) {
+    nextDue = nextDueAt(row.due_at, row.repeat_seconds, ranAt)
+  }
 
   if (nextDue !== null) {
     await db.run(

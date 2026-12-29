@@ -27,15 +27,22 @@
  */
 import type { PluginContext } from '@qqbot/sdk'
 import type { AgentConfig } from './config/index.js'
+import { SECURITY_SENSITIVE_CONFIG_KEYS } from './authorization/principal.js'
 import { readConfigOverride } from './runtime-config.js'
 
 /**
  * 取本次请求的生效配置。
  *
  * 读覆盖失败时退回插件配置（不能让 KV 抖动导致整台机器人不可用）。
+ * 安全敏感字段（如 `owner_user_id`）始终以宿主可信 `ctx.config` 为准，
+ * 即使旧版 KV 里残留了覆盖值也会被忽略。
  */
 export async function resolveConfig(ctx: PluginContext<AgentConfig>): Promise<AgentConfig> {
   const override = await readConfigOverride(ctx.kv).catch(() => null)
   if (!override) return ctx.config
-  return { ...ctx.config, ...override }
+  const sanitized = { ...override }
+  for (const key of SECURITY_SENSITIVE_CONFIG_KEYS) {
+    delete sanitized[key as keyof AgentConfig]
+  }
+  return { ...ctx.config, ...sanitized }
 }

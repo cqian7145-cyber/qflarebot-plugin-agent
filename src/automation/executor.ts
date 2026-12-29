@@ -1,0 +1,349 @@
+/**
+ * Decoupled Scheduled Task Executor (resolves F-08, F-09, F-10).
+ *
+ * Execution flow:
+ *   1. Deduplicate via `UNIQUE(task_id, scheduled_at)` run ledger
+ *   2. Re-verify creator's CURRENT authority & target scope (fail closed if revoked!)
+ *   3. Run Agent loop purely to research & generate content (NO dependency on model
+ *      remembering to call `owner.send_group_message`!)
+ *   4. Persist generated content & mark run `GENERATED`
+ *   5. Enqueue message chunks into `{delivery_outbox}` with deterministic idempotency keys
+ *   6. Invoke Delivery Engine to send to the structured destination & persist QQ receipt
+ */
+import type { Logger, PluginContext } from '@qqbot/sdk'
+import type { AgentConfig } from '../config/index.js'
+import type { LLMService } from '../llm/contract.js'
+import type { ScheduleRow } from '../store/d1.js'
+import { advanceSchedule } from '../store/d1.js'
+import { runAgentLoop } from '../agent/loop.js'
+import { buildMessages } from '../agent/context.js'
+import { buildRegistry, dayKey, hasR2 } from '../agent/run.js'
+import { getToolSettings, bumpDailyStats } from '../store/d1.js'
+import { PromptService } from '../control-plane/services/prompt.js'
+import { recordControlAudit } from '../control-plane/audit.js'
+import {
+  deliverRunOutbox,
+  enqueueDeliveryParts,
+  type OutboxSender,
+  type RunDeliverySummary,
+} from '../delivery/dispatcher.js'
+import { verifyTaskAuthority } from './authority.js'
+import {
+  claimScheduleRun,
+  setTaskEnabled,
+  toScheduledTaskRecord,
+  updateScheduleRun,
+} from './store.js'
+import type { ScheduledTaskRecord } from './types.js'
+
+export interface TaskExecuteResult {
+  runId: string
+  skippedDuplicate?: boolean
+  status:
+    | 'GENERATED'
+    | 'GENERATION_FAILED'
+    | 'DELIVERED'
+    | 'DELIVERY_FAILED'
+    | 'DELIVERY_UNKNOWN'
+    | 'DELIVERING'
+    | 'AUTH_DENIED'
+  content?: string
+  delivery?: RunDeliverySummary
+  error?: string
+}
+
+export function createQqOutboxSender(
+  ctx: PluginContext<AgentConfig>,
+): OutboxSender {
+  return async (target) => {
+    const dest = { scene: target.scene, id: target.id } as Parameters<
+      typeof ctx.api.sendMessage
+    >[0]
+    const payload =
+      target.format === 'markdown'
+        ? { markdown: { content: target.content } }
+        : target.content
+    const result = await ctx.api.sendMessage(dest, payload)
+    return {
+      ok: result.ok,
+      ...(result.messageId ? { messageId: result.messageId } : {}),
+      ...(result.error ? { error: result.error } : {}),
+    }
+  }
+}
+
+export async function executeStructuredTask(input: {
+  ctx: PluginContext<AgentConfig>
+  config: AgentConfig
+  llm: LLMService
+  task: ScheduledTaskRecord
+  scheduledAt: number
+  /** If true, advances `{schedules}.due_at` after claiming the run. False for manual "trigger now". */
+  advance?: boolean
+  scheduleRow?: ScheduleRow
+  sender?: OutboxSender
+  deadline?: number
+  logger?: Logger
+  /** Optional override for content generation (used in unit tests). */
+  generateContent?: (task: ScheduledTaskRecord) => Promise<string>
+}): Promise<TaskExecuteResult> {
+  const { ctx, config, llm, task, scheduledAt } = input
+  const logger = input.logger ?? ctx.logger
+  const sender = input.sender ?? createQqOutboxSender(ctx)
+
+  // 1. Unique run claim by (taskId, scheduledAt)
+  const claimed = await claimScheduleRun(ctx.db, task.id, scheduledAt)
+  if (!claimed.created && claimed.run.status !== 'QUEUED') {
+    return {
+      runId: claimed.run.id,
+      skippedDuplicate: true,
+      status: claimed.run.status === 'DELIVERED'
+        ? 'DELIVERED'
+        : claimed.run.status === 'AUTH_DENIED'
+          ? 'AUTH_DENIED'
+          : claimed.run.status === 'DELIVERY_UNKNOWN'
+            ? 'DELIVERY_UNKNOWN'
+            : claimed.run.status === 'DELIVERY_FAILED'
+              ? 'DELIVERY_FAILED'
+              : 'GENERATED',
+    }
+  }
+  const runId = claimed.run.id
+
+  // Advance schedule immediately once the run is durably claimed
+  if (input.advance && input.scheduleRow) {
+    await advanceSchedule(ctx.db, input.scheduleRow, Date.now())
+  }
+
+  // 2. Re-verify authority at execution time (against trusted ctx.config + botAdmins!)
+  const authCheck = verifyTaskAuthority({
+    task,
+    trustedConfig: ctx.config,
+    botAdmins: ctx.botAdmins ?? [],
+  })
+
+  if (!authCheck.allowed) {
+    await updateScheduleRun(ctx.db, runId, {
+      status: 'AUTH_DENIED',
+      errorMessage: authCheck.reason ?? '任务授权校验未通过',
+      authorityCheck: authCheck,
+    })
+    if (authCheck.requiresDeliveryPause) {
+      await setTaskEnabled(ctx.db, task.id, false, authCheck.reason).catch(() => undefined)
+    }
+    await recordControlAudit(ctx.db, {
+      actorId: 'scheduler',
+      actorRole: 'SCHEDULER',
+      entrypoint: 'system',
+      operation: 'task.execute',
+      targetType: 'task',
+      targetId: task.id,
+      after: { runId, reason: authCheck.reason, targetScope: authCheck.targetScope },
+      status: 'denied',
+      errorCode: 'task_authority_denied',
+      errorMessage: authCheck.reason,
+      runId,
+    }).catch(() => undefined)
+    logger.warn('定时任务授权复核未通过，已拒绝执行', {
+      taskId: task.id,
+      runId,
+      reason: authCheck.reason,
+    })
+    return {
+      runId,
+      status: 'AUTH_DENIED',
+      error: authCheck.reason,
+    }
+  }
+
+  // 3. Mark RUNNING and generate content (model ONLY handles research/generation)
+  const startedAt = Date.now()
+  await updateScheduleRun(ctx.db, runId, {
+    status: 'RUNNING',
+    authorityCheck: authCheck,
+    startedAt,
+  })
+
+  let content: string
+  try {
+    if (input.generateContent) {
+      content = (await input.generateContent(task)).trim()
+    } else {
+      const r2Ready = config.enable_tools && config.enable_vfs ? await hasR2(ctx) : false
+      const toolSettings = await getToolSettings(ctx.db).catch(() => undefined)
+      const allowedTools = task.allowedTools.length > 0 ? task.allowedTools : undefined
+      // Never register owner.send_group_message for scheduler generation runs
+      const registry = await buildRegistry(
+        ctx,
+        config,
+        r2Ready,
+        new Set([...(toolSettings?.disabled ?? []), 'owner.send_group_message']),
+        allowedTools,
+        toolSettings?.config ?? {},
+        null,
+        new Set(toolSettings?.enabled ?? []),
+      )
+      const promptState = await new PromptService(ctx).getEffective()
+      const taskInstruction = [
+        task.prompt,
+        '',
+        '【执行说明】请直接输出需要发送给用户的最终内容本身。后端投递引擎会自动按已配置的目标与格式发送，不需要调用任何发送消息工具。',
+      ].join('\n')
+      const messages = buildMessages(
+        {
+          conversation: task.conversation,
+          userId: 'scheduler',
+          userName: '',
+          text: taskInstruction,
+          displayText: task.prompt,
+          attachments: [],
+          scene: task.scene,
+          targetId: task.targetId,
+          receivedAt: startedAt,
+        },
+        [],
+        {
+          systemPrompt: promptState.content,
+          timezone: task.timezone || config.timezone,
+          historyLimit: 0,
+          supportsVision: false,
+          toolNames: registry.list().map((t) => t.definition.name),
+          exposeSenderId: false,
+          exposeDatetime: true,
+        },
+      )
+
+      const loopResult = await runAgentLoop({
+        llm,
+        registry,
+        logger,
+        model: task.model || config.model,
+        messages,
+        maxModelSteps: Math.min(config.max_model_steps, 8),
+        maxToolCalls: Math.min(config.max_tool_calls, 10),
+        requestTimeoutMs: Math.min(config.request_timeout_ms, task.timeoutMs),
+        deadline: input.deadline ?? startedAt + task.timeoutMs,
+        toolContext: {
+          db: ctx.db,
+          logger,
+          conversationId: task.conversation,
+          actorId: 'scheduler',
+          actorRole: 'unknown',
+          principalRole: 'SCHEDULER',
+          taskAuthority: {
+            creatorId: task.authority?.creatorId ?? task.createdBy,
+            creatorRole: task.authority?.creatorRole ?? authCheck.creatorRoleNow,
+            effectiveCapabilities: authCheck.effectiveCapabilities,
+            targetScope: authCheck.targetScope,
+            policyVersion: task.authority?.policyVersion ?? 1,
+          },
+          scene: task.scene,
+          targetId: task.targetId,
+          runId,
+          stepId: `sched-${runId}`,
+          timezone: task.timezone || config.timezone,
+        },
+      })
+
+      await bumpDailyStats(ctx.db, dayKey(config.timezone), {
+        runs: 1,
+        toolCalls: loopResult.toolCalls,
+        inputTokens: loopResult.usage.inputTokens,
+        cachedTokens: loopResult.usage.cachedTokens,
+        outputTokens: loopResult.usage.outputTokens,
+      }).catch(() => undefined)
+
+      content = (loopResult.reply ?? '').trim()
+    }
+
+    if (!content) {
+      throw new Error('模型未生成可交付的正文内容')
+    }
+  } catch (error) {
+    const errText = error instanceof Error ? error.message : String(error)
+    const now = Date.now()
+    await updateScheduleRun(ctx.db, runId, {
+      status: 'GENERATION_FAILED',
+      errorMessage: errText.slice(0, 500),
+    })
+    await ctx.db.run(
+      `UPDATE {schedules}
+       SET consecutive_failures = consecutive_failures + 1,
+           last_error = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      errText.slice(0, 500),
+      now,
+      task.id,
+    ).catch(() => undefined)
+    logger.warn('定时任务内容生成失败', { taskId: task.id, runId, error: errText })
+    return { runId, status: 'GENERATION_FAILED', error: errText }
+  }
+
+  // 4. Persist generated content BEFORE touching external delivery
+  const generatedAt = Date.now()
+  await updateScheduleRun(ctx.db, runId, {
+    status: 'GENERATED',
+    generatedContent: content,
+    errorMessage: null,
+    generatedAt,
+  })
+  await ctx.db.run(
+    `UPDATE {schedules} SET last_success_at = ?, updated_at = ? WHERE id = ?`,
+    generatedAt,
+    generatedAt,
+    task.id,
+  ).catch(() => undefined)
+
+  // If delivery is explicitly disabled, stop at GENERATED
+  if (!task.delivery?.enabled || !task.delivery.targetId) {
+    return { runId, status: 'GENERATED', content }
+  }
+
+  // 5. Enqueue message chunks into persistent Outbox & deliver deterministically
+  await enqueueDeliveryParts(ctx.db, {
+    runId,
+    taskId: task.id,
+    scene: task.delivery.scene,
+    targetId: task.delivery.targetId,
+    format: task.delivery.format,
+    content,
+    maxAttempts: task.delivery.retryLimit,
+  })
+
+  const delivery = await deliverRunOutbox(
+    ctx.db,
+    runId,
+    sender,
+    `scheduler:${runId}`,
+    logger,
+  )
+
+  return {
+    runId,
+    status: delivery.status,
+    content,
+    delivery,
+    ...(delivery.errorMessage ? { error: delivery.errorMessage } : {}),
+  }
+}
+
+export async function runStructuredScheduleRow(input: {
+  ctx: PluginContext<AgentConfig>
+  config: AgentConfig
+  llm: LLMService
+  row: ScheduleRow
+  deadline?: number
+}): Promise<TaskExecuteResult> {
+  const task = toScheduledTaskRecord(input.row)
+  return executeStructuredTask({
+    ctx: input.ctx,
+    config: input.config,
+    llm: input.llm,
+    task,
+    scheduledAt: input.row.due_at,
+    advance: true,
+    scheduleRow: input.row,
+    ...(input.deadline ? { deadline: input.deadline } : {}),
+  })
+}

@@ -25,7 +25,7 @@ export const SCHEMA_STATEMENTS = [
      id TEXT PRIMARY KEY
    ) WITHOUT ROWID`,
 
-  // 动态定时任务：模型通过 schedule.create 工具建的提醒
+  // 动态定时任务：兼容旧 reminders 与 V2.0 结构化自动化任务（执行与交付解耦）
   `CREATE TABLE IF NOT EXISTS {schedules} (
      id TEXT PRIMARY KEY,
      conversation TEXT NOT NULL,
@@ -37,7 +37,22 @@ export const SCHEMA_STATEMENTS = [
      status TEXT NOT NULL DEFAULT 'active',
      created_by TEXT NOT NULL,
      created_at INTEGER NOT NULL,
-     last_run_at INTEGER
+     last_run_at INTEGER,
+     name TEXT NOT NULL DEFAULT '',
+     cron_expr TEXT,
+     timezone TEXT NOT NULL DEFAULT '',
+     model TEXT,
+     allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+     skills_json TEXT NOT NULL DEFAULT '[]',
+     timeout_ms INTEGER NOT NULL DEFAULT 25000,
+     authority_json TEXT NOT NULL DEFAULT '{}',
+     delivery_json TEXT NOT NULL DEFAULT '{}',
+     enabled INTEGER NOT NULL DEFAULT 1,
+     last_success_at INTEGER,
+     last_delivery_at INTEGER,
+     consecutive_failures INTEGER NOT NULL DEFAULT 0,
+     last_error TEXT,
+     updated_at INTEGER NOT NULL DEFAULT 0
    ) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS {schedules_due} ON {schedules}(status, due_at)`,
 
@@ -175,7 +190,9 @@ export const SCHEMA_STATEMENTS = [
      content TEXT NOT NULL,
      created_by TEXT NOT NULL,
      created_at INTEGER NOT NULL,
-     proposal_id TEXT UNIQUE
+     proposal_id TEXT UNIQUE,
+     reason TEXT NOT NULL DEFAULT '',
+     idempotency_key TEXT UNIQUE
    ) WITHOUT ROWID`,
 
   `CREATE TABLE IF NOT EXISTS {admin_prompt_state} (
@@ -597,4 +614,86 @@ export const SCHEMA_STATEMENTS = [
      byte_size INTEGER NOT NULL,
      created_at INTEGER NOT NULL
    ) WITHOUT ROWID`,
+
+  // ================================================================
+  // Xiaoman Agent Harness V2.0：控制平面强制审计、幂等与可靠自动化投递
+  // ================================================================
+
+  // 1. 高权限控制平面强制审计账本（独立于普通工具审计开关 enable_audit）
+  `CREATE TABLE IF NOT EXISTS {control_audit} (
+     id TEXT PRIMARY KEY,
+     actor_id TEXT NOT NULL,
+     actor_role TEXT NOT NULL,
+     entrypoint TEXT NOT NULL,
+     operation TEXT NOT NULL,
+     target_type TEXT NOT NULL DEFAULT '',
+     target_id TEXT NOT NULL DEFAULT '',
+     before_json TEXT,
+     after_json TEXT,
+     status TEXT NOT NULL,
+     error_code TEXT,
+     error_message TEXT,
+     run_id TEXT,
+     idempotency_key TEXT,
+     created_at INTEGER NOT NULL
+   ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS {control_audit_time_idx} ON {control_audit}(created_at)`,
+
+  // 2. 控制平面操作幂等表（避免重复重试引起重复变更）
+  `CREATE TABLE IF NOT EXISTS {control_idempotency} (
+     idempotency_key TEXT PRIMARY KEY,
+     operation TEXT NOT NULL,
+     actor_id TEXT NOT NULL,
+     request_hash TEXT NOT NULL,
+     status TEXT NOT NULL,
+     result_json TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS {control_idempotency_time_idx} ON {control_idempotency}(created_at)`,
+
+  // 3. 结构化定时任务执行历史表（执行状态与交付状态分离）
+  `CREATE TABLE IF NOT EXISTS {schedule_runs} (
+     id TEXT PRIMARY KEY,
+     task_id TEXT NOT NULL,
+     scheduled_at INTEGER NOT NULL,
+     idempotency_key TEXT NOT NULL UNIQUE,
+     status TEXT NOT NULL,
+     generated_content TEXT,
+     error_message TEXT,
+     delivery_attempts INTEGER NOT NULL DEFAULT 0,
+     last_message_id TEXT,
+     authority_check_json TEXT,
+     started_at INTEGER,
+     generated_at INTEGER,
+     delivered_at INTEGER,
+     updated_at INTEGER NOT NULL,
+     UNIQUE (task_id, scheduled_at)
+   ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS {schedule_runs_task_idx} ON {schedule_runs}(task_id, scheduled_at)`,
+
+  // 4. 持久化 QQ 主动消息投递 Outbox（投递失败只重投保存内容，不重新调模型；结果未知不盲目重发）
+  `CREATE TABLE IF NOT EXISTS {delivery_outbox} (
+     idempotency_key TEXT PRIMARY KEY,
+     run_id TEXT NOT NULL,
+     task_id TEXT NOT NULL,
+     channel TEXT NOT NULL DEFAULT 'qq',
+     scene TEXT NOT NULL,
+     target_id TEXT NOT NULL,
+     format TEXT NOT NULL DEFAULT 'markdown',
+     part_index INTEGER NOT NULL DEFAULT 0,
+     content TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'PENDING',
+     attempts INTEGER NOT NULL DEFAULT 0,
+     max_attempts INTEGER NOT NULL DEFAULT 3,
+     next_retry_at INTEGER,
+     lease_owner TEXT,
+     lease_expires_at INTEGER,
+     message_id TEXT,
+     error_message TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS {delivery_outbox_due_idx} ON {delivery_outbox}(status, next_retry_at)`,
+  `CREATE INDEX IF NOT EXISTS {delivery_outbox_run_idx} ON {delivery_outbox}(run_id, part_index)`,
 ] as const

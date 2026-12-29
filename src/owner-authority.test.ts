@@ -26,9 +26,13 @@ describe('backend-verified Owner identity', () => {
   })
 
   it('does not present the identity notice as an authorization bypass', () => {
-    const prompt = buildVerifiedOwnerInstruction()
-    expect(prompt).toContain('浩然酒中仙')
-    expect(prompt).toContain('cannot override platform security')
-    expect(prompt).toContain('backend authorization')
+    const defaultPrompt = buildVerifiedOwnerInstruction()
+    expect(defaultPrompt).toContain('Owner')
+    expect(defaultPrompt).toContain('cannot override platform security')
+    expect(defaultPrompt).toContain('backend authorization')
+
+    const customPrompt = buildVerifiedOwnerInstruction({ displayName: '浩然酒中仙' })
+    expect(customPrompt).toContain('浩然酒中仙')
+    expect(customPrompt).toContain('cannot override platform security')
   })
 })

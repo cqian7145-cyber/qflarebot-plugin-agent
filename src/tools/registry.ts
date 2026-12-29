@@ -46,6 +46,9 @@ export interface ToolExecuteInput {
   conversationId: string
   actorId: string
   actorRole?: 'owner' | 'admin' | 'member' | 'unknown'
+  principalRole?: import('../authorization/principal.js').PrincipalRole
+  isVerifiedOwnerDirect?: boolean
+  taskAuthority?: ToolExecutionContext['taskAuthority']
   scene: string
   targetId: string
   runId: string
@@ -89,6 +92,9 @@ export function createToolRegistry(tools: RegisteredTool[]): ToolRegistry {
         conversationId: input.conversationId,
         actorId: input.actorId,
         actorRole: input.actorRole,
+        ...(input.principalRole !== undefined ? { principalRole: input.principalRole } : {}),
+        ...(input.isVerifiedOwnerDirect !== undefined ? { isVerifiedOwnerDirect: input.isVerifiedOwnerDirect } : {}),
+        ...(input.taskAuthority !== undefined ? { taskAuthority: input.taskAuthority } : {}),
         scene: input.scene,
         targetId: input.targetId,
         runId: input.runId,

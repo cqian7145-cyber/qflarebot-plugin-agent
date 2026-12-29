@@ -72,6 +72,15 @@ import { SkillRegistry } from './skills/index.js'
 import { createMemoryEngineFromContext } from './memory/engine.js'
 import { MCPConfigStore } from './mcp/config-store.js'
 import { handleAdminShortcut } from './admin-shortcut.js'
+import { isStructuredDeliveryTask } from './automation/store.js'
+import { createQqOutboxSender, runStructuredScheduleRow } from './automation/executor.js'
+import {
+  deliverOutboxItem,
+  listDueOutboxItems,
+  recoverStaleOutboxLeases,
+} from './delivery/dispatcher.js'
+import { pruneControlAudit } from './control-plane/audit.js'
+import { pruneControlIdempotency } from './control-plane/idempotency.js'
 
 export { Agent }
 
@@ -774,6 +783,7 @@ export default definePlugin<AgentConfig>({
           : false
 
         if (hasDueSchedule) await fireDueSchedules(ctx, startedAt, cfg)
+        if (cfg.enable_schedule) await processDeliveryOutbox(ctx, startedAt)
 
         const now = Date.now()
         // 节流决策只做一次，然后**显式传下去**：
@@ -787,6 +797,7 @@ export default definePlugin<AgentConfig>({
             ctx.logger.warn('迁移旧版会话恢复索引失败', { error: String(error) })
           }
           await maybePruneAudit(ctx, now, cfg)
+          await maybePruneControlRecords(ctx, now)
           await maybePruneMcpRecords(ctx)
           await maybePruneArtifacts(ctx, now)
         }
@@ -1202,12 +1213,21 @@ async function fireDueSchedules(
       return
     }
 
+    // V2.0 结构化定时投递任务：执行与交付解耦，由后端 Outbox 确定性投递
+    if (isStructuredDeliveryTask(schedule)) {
+      await runStructuredScheduleRow({
+        ctx,
+        config,
+        llm,
+        row: schedule,
+        deadline,
+      })
+      continue
+    }
+
     const message: InboundMessage = {
       conversation: schedule.conversation,
-      // 定时任务由系统发起，不是「那个人正在说话」：用 `scheduler` 这个保留身份，
-      // 权限层把它判成 owner 级（见 permissions/default-policy.ts）。
-      // 以前传的是 created_by，但没带 memberRole → 角色 unknown → 只有 level 1，
-      // 于是管理员建的、需要 http.request/schedule.* 的提醒到点会被自己拦下。
+      // 旧版简单提醒继续走 DO 队列，但权限受 default-policy 中的安全基线约束（不再提升为通用 Owner）
       userId: 'scheduler',
       userName: '',
       text: schedule.prompt,
@@ -1239,6 +1259,43 @@ async function fireDueSchedules(
     } else {
       ctx.logger.info('定时任务已入队，等队列执行', { scheduleId: schedule.id })
     }
+  }
+}
+
+/** 独立处理定时任务 Outbox 重试与过期租约回收（不重新调用模型） */
+async function processDeliveryOutbox(
+  ctx: PluginContext<AgentConfig>,
+  startedAt: number,
+): Promise<void> {
+  if (!ctx.db || typeof ctx.db.all !== 'function') return
+  const deadline = startedAt + 40_000
+  try {
+    const stale = await recoverStaleOutboxLeases(ctx.db, Date.now(), 25).catch(() => 0)
+    if (stale > 0) ctx.logger.warn('定时任务 Outbox 租约过期，已标记为 UNKNOWN 等待核验', { stale })
+    const due = await listDueOutboxItems(ctx.db, Date.now(), 10).catch(() => [])
+    const validDue = due.filter((item) => Boolean(item?.idempotency_key && item?.run_id))
+    if (!validDue.length) return
+    const sender = createQqOutboxSender(ctx)
+    for (const item of validDue) {
+      if (Date.now() + 2_000 >= deadline) return
+      await deliverOutboxItem(ctx.db, item, sender, `cron-outbox:${Date.now()}`, ctx.logger)
+    }
+  } catch (error) {
+    ctx.logger.debug('定时任务 Outbox 处理跳过', { error: String(error) })
+  }
+}
+
+/** 清理控制平面过期的幂等键（保留 24 小时）与极旧审计（保留 90 天）。独立于 enable_audit。 */
+async function maybePruneControlRecords(
+  ctx: PluginContext<AgentConfig>,
+  now: number,
+): Promise<void> {
+  if (!ctx.db || typeof ctx.db.run !== 'function') return
+  try {
+    await pruneControlIdempotency(ctx.db, now - 24 * 3600 * 1000)
+    await pruneControlAudit(ctx.db, now - 90 * 24 * 3600 * 1000)
+  } catch (error) {
+    ctx.logger.debug('清理控制平面过期记录跳过', { error: String(error) })
   }
 }
 
