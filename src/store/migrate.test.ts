@@ -99,6 +99,15 @@ function createLegacyDb(): ReturnType<typeof createTestDb> {
       ),
     ),
   )
+  // V2 schedule ledger before durable generation checkpoints were introduced.
+  t.raw.exec(flattenForExec(scopeSql(
+    `CREATE TABLE IF NOT EXISTS {schedule_runs} (
+       id TEXT PRIMARY KEY, task_id TEXT NOT NULL, scheduled_at INTEGER NOT NULL,
+       idempotency_key TEXT NOT NULL UNIQUE, status TEXT NOT NULL,
+       generated_content TEXT, error_message TEXT, delivery_attempts INTEGER NOT NULL DEFAULT 0,
+       last_message_id TEXT, authority_check_json TEXT, started_at INTEGER, generated_at INTEGER,
+       delivered_at INTEGER, updated_at INTEGER NOT NULL, UNIQUE(task_id, scheduled_at)
+     ) WITHOUT ROWID`, t.prefix)))
   return t
 }
 
@@ -151,6 +160,16 @@ describe('ensureColumnMigrations（真实 SQLite）', () => {
     )
     expect(row?.disabled_json).toBe('["a"]')
     expect(row?.config_json).toBe('{}')
+    t.close()
+  })
+
+  it('旧运行账本记录升级后保留且具有检查点默认值', async () => {
+    const t = createLegacyDb()
+    await t.db.run("INSERT INTO {schedule_runs} (id,task_id,scheduled_at,idempotency_key,status,updated_at) VALUES ('r','t',1,'k','DELIVERED',1)")
+    const migration = await ensureColumnMigrations(t.db, recordingLogger())
+    expect(migration.failed).toEqual([])
+    expect(await t.db.first("SELECT status, checkpoint_json, resume_count FROM {schedule_runs} WHERE id='r'"))
+      .toEqual({ status: 'DELIVERED', checkpoint_json: null, resume_count: 0 })
     t.close()
   })
 
