@@ -12,7 +12,7 @@ import type { PluginContext } from '@qqbot/sdk'
 import { defaultConfig, type AgentConfig } from '../config/index.js'
 import { createTestDb } from '../store/sqlite-test-db.js'
 import { resolvePrincipal } from '../authorization/principal.js'
-import { nextCronRunAt, validateCronExpression } from './cron.js'
+import { nextCronRunAt, parseCronExpression, validateCronExpression } from './cron.js'
 import { buildTaskAuthoritySnapshot, verifyTaskAuthority } from './authority.js'
 import { createStructuredTask, getTaskById, listScheduleRuns } from './store.js'
 import { executeStructuredTask } from './executor.js'
@@ -21,6 +21,8 @@ import {
   recoverStaleOutboxLeases,
   requeueRunDelivery,
   deliverRunOutbox,
+  listDueOutboxItems,
+  deliverOutboxItem,
 } from '../delivery/dispatcher.js'
 
 const cleanup: Array<() => void> = []
@@ -289,5 +291,57 @@ describe('F-10: Decoupled execution & persistent Outbox delivery', () => {
     expect(recovered).toBe(1)
     const items = await listOutboxForRun(ctx.db, 'r1')
     expect(items[0]?.status).toBe('UNKNOWN')
+  })
+})
+
+describe('Scheduler reliability regressions', () => {
+  it('handles sparse leap-day expressions, Sunday ranges with steps, and invalid numeric syntax', () => {
+    expect(nextCronRunAt('0 0 29 2 *', Date.UTC(2025, 2, 1), 'Asia/Shanghai')).toBe(Date.UTC(2028, 1, 28, 16))
+    expect([...parseCronExpression('0 9 * * 1-7/2').daysOfWeek]).toEqual([1, 3, 5, 0])
+    expect([...parseCronExpression('5/15 * * * *').minutes]).toEqual([5, 20, 35, 50])
+    expect(validateCronExpression('0x1 9 * * *')).not.toBeNull()
+  })
+
+  it('allows just one concurrent executor to enter generation for the same occurrence', async () => {
+    const { ctx } = makeCtx()
+    const owner = resolvePrincipal({ scene: 'c2c', userId: 'owner-1' }, ctx.config, ctx.botAdmins!)
+    const task = await createStructuredTask(ctx.db, {
+      conversation: 'group:g', scene: 'group', targetId: 'g',
+      prompt: '生成课程', dueAt: Date.now(), createdBy: 'owner-1',
+      authority: buildTaskAuthoritySnapshot(owner, 'group:g', { allowProactiveDelivery: true }),
+      delivery: { enabled: true, scene: 'group', targetId: 'g', format: 'text' },
+    })
+    const generateContent = vi.fn(async () => '课程正文')
+    const sender = vi.fn(async () => ({ ok: true, messageId: 'one' }))
+    const input = { ctx, config: ctx.config, llm: {} as never, task, scheduledAt: task.dueAt, generateContent, sender }
+    const results = await Promise.all([executeStructuredTask(input), executeStructuredTask(input)])
+    expect(results.filter((r) => r.skippedDuplicate)).toHaveLength(1)
+    expect(generateContent).toHaveBeenCalledTimes(1)
+    expect(sender).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not bypass retry backoff or deliver later QQ chunks before earlier ones', async () => {
+    const { ctx } = makeCtx()
+    const owner = resolvePrincipal({ scene: 'c2c', userId: 'owner-1' }, ctx.config, ctx.botAdmins!)
+    const task = await createStructuredTask(ctx.db, {
+      conversation: 'group:g', scene: 'group', targetId: 'g',
+      prompt: '生成长报告', dueAt: Date.now(), createdBy: 'owner-1',
+      authority: buildTaskAuthoritySnapshot(owner, 'group:g', { allowProactiveDelivery: true }),
+      delivery: { enabled: true, scene: 'group', targetId: 'g', format: 'text' },
+    })
+    const sender = vi.fn(async () => ({ ok: false, error: 'HTTP 429', retryable: true }))
+    const result = await executeStructuredTask({
+      ctx, config: ctx.config, llm: {} as never, task, scheduledAt: task.dueAt,
+      generateContent: async () => 'a'.repeat(8000), sender,
+    })
+    const items = await listOutboxForRun(ctx.db, result.runId)
+    expect(items).toHaveLength(3)
+    expect(await listDueOutboxItems(ctx.db, Date.now())).toHaveLength(0)
+    expect(await deliverOutboxItem(ctx.db, items[0]!, sender, 'retry', ctx.logger)).toBe('SKIPPED')
+    expect(await deliverOutboxItem(ctx.db, items[1]!, sender, 'retry', ctx.logger)).toBe('SKIPPED')
+    expect(sender).toHaveBeenCalledTimes(1)
+    await requeueRunDelivery(ctx.db, result.runId)
+    const due = await listDueOutboxItems(ctx.db, Date.now())
+    expect(due.map((item) => item.part_index)).toEqual([0])
   })
 })

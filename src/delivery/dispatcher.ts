@@ -71,27 +71,18 @@ export async function enqueueDeliveryParts(
   const now = Date.now()
   const maxAttempts = Math.max(1, Math.min(5, Math.trunc(input.maxAttempts ?? 3)))
 
-  for (let index = 0; index < parts.length; index += 1) {
-    const key = `${input.runId}:${input.scene}:${input.targetId}:${index}`
-    await db.run(
-      `INSERT OR IGNORE INTO {delivery_outbox}
+  // D1 batch is atomic: a crash cannot expose an incomplete set of chunks.
+  await db.batch(parts.map((part, index) => ({
+    sql: `INSERT OR IGNORE INTO {delivery_outbox}
          (idempotency_key, run_id, task_id, channel, scene, target_id, format, part_index,
           content, status, attempts, max_attempts, next_retry_at, created_at, updated_at)
        VALUES (?, ?, ?, 'qq', ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, ?, ?)`,
-      key,
-      input.runId,
-      input.taskId,
-      input.scene,
-      input.targetId,
-      input.format,
-      index,
-      parts[index]!,
-      maxAttempts,
-      now,
-      now,
-      now,
-    )
-  }
+    params: [
+      `${input.runId}:${input.scene}:${input.targetId}:${index}`,
+      input.runId, input.taskId, input.scene, input.targetId, input.format,
+      index, part, maxAttempts, now, now, now,
+    ],
+  })))
 
   return db.all<DeliveryOutboxRow>(
     `SELECT * FROM {delivery_outbox} WHERE run_id = ? ORDER BY part_index ASC`,
@@ -113,11 +104,17 @@ export async function listDueOutboxItems(
 ): Promise<DeliveryOutboxRow[]> {
   return db.all<DeliveryOutboxRow>(
     `SELECT * FROM {delivery_outbox}
-     WHERE status IN ('PENDING', 'FAILED')
-       AND attempts < max_attempts
-       AND next_retry_at IS NOT NULL
-       AND next_retry_at <= ?
-     ORDER BY next_retry_at ASC, part_index ASC
+     AS item
+     WHERE item.status IN ('PENDING', 'FAILED')
+       AND item.attempts < item.max_attempts
+       AND item.next_retry_at IS NOT NULL
+       AND item.next_retry_at <= ?
+       AND NOT EXISTS (
+         SELECT 1 FROM {delivery_outbox} AS prior
+         WHERE prior.run_id = item.run_id AND prior.part_index < item.part_index
+           AND prior.status != 'DELIVERED'
+       )
+     ORDER BY item.next_retry_at ASC, item.part_index ASC
      LIMIT ?`,
     now,
     Math.max(1, Math.min(50, Math.trunc(limit))),
@@ -132,8 +129,8 @@ export async function recoverStaleOutboxLeases(
   now: number,
   limit = 25,
 ): Promise<number> {
-  const stale = await db.all<{ idempotency_key: string }>(
-    `SELECT idempotency_key FROM {delivery_outbox}
+  const stale = await db.all<{ idempotency_key: string; run_id: string }>(
+    `SELECT idempotency_key, run_id FROM {delivery_outbox}
      WHERE status = 'DELIVERING' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?
      LIMIT ?`,
     now,
@@ -147,18 +144,20 @@ export async function recoverStaleOutboxLeases(
            next_retry_at = NULL,
            error_message = COALESCE(error_message, '投递租约过期，外部请求结果未知，请核验后人工决定是否重投。'),
            updated_at = ?
-       WHERE idempotency_key = ? AND status = 'DELIVERING'`,
+       WHERE idempotency_key = ? AND status = 'DELIVERING' AND lease_expires_at < ?`,
       now,
       row.idempotency_key,
+      now,
     )
     updated += res.changes
+    if (res.changes > 0) await syncRunStatusFromOutbox(db, row.run_id, now)
   }
   return updated
 }
 
 async function claimOutboxItem(
   db: PluginDB,
-  idempotencyKey: string,
+  item: DeliveryOutboxRow,
   workerId: string,
   now: number,
   leaseMs = 60_000,
@@ -172,11 +171,22 @@ async function claimOutboxItem(
          updated_at = ?
      WHERE idempotency_key = ?
        AND status IN ('PENDING', 'FAILED')
-       AND attempts < max_attempts`,
+       AND attempts < max_attempts
+       AND attempts = ?
+       AND next_retry_at IS NOT NULL AND next_retry_at <= ?
+       AND NOT EXISTS (
+         SELECT 1 FROM {delivery_outbox} AS prior
+         WHERE prior.run_id = ? AND prior.part_index < ?
+           AND prior.status != 'DELIVERED'
+       )`,
     workerId,
     now + leaseMs,
     now,
-    idempotencyKey,
+    item.idempotency_key,
+    item.attempts,
+    now,
+    item.run_id,
+    item.part_index,
   )
   return res.changes > 0
 }
@@ -211,6 +221,10 @@ export async function summarizeRunDelivery(
     status = 'DELIVERED'
   } else if (unknown.length > 0) {
     status = 'DELIVERY_UNKNOWN'
+  } else if (failed.length > 0) {
+    // Later PENDING chunks are blocked by the failed earlier chunk; do not
+    // report a permanently blocked run as DELIVERING forever.
+    status = 'DELIVERY_FAILED'
   } else if (active.length > 0) {
     status = 'DELIVERING'
   } else {
@@ -305,7 +319,7 @@ export async function deliverOutboxItem(
   logger: Logger,
 ): Promise<'DELIVERED' | 'FAILED' | 'UNKNOWN' | 'SKIPPED'> {
   const now = Date.now()
-  const claimed = await claimOutboxItem(db, item.idempotency_key, workerId, now)
+  const claimed = await claimOutboxItem(db, item, workerId, now)
   if (!claimed) return 'SKIPPED'
 
   try {
@@ -338,20 +352,22 @@ export async function deliverOutboxItem(
     }
 
     const errText = result.error ?? 'QQ API 返回发送失败'
+    const ambiguous = result.retryable !== true && UNKNOWN_OUTCOME_PATTERNS.test(errText)
     const canRetry =
-      result.retryable !== false &&
+      !ambiguous && result.retryable !== false &&
       !isNonRetryableError(errText) &&
       item.attempts + 1 < item.max_attempts
     const backoffMs = Math.min(30 * 60_000, 60_000 * Math.pow(2, item.attempts))
     await db.run(
       `UPDATE {delivery_outbox}
-       SET status = 'FAILED',
+       SET status = ?,
            error_message = ?,
            next_retry_at = ?,
            lease_owner = NULL,
            lease_expires_at = NULL,
            updated_at = ?
        WHERE idempotency_key = ?`,
+      ambiguous ? 'UNKNOWN' : 'FAILED',
       errText.slice(0, 500),
       canRetry ? finishedAt + backoffMs : null,
       finishedAt,
@@ -365,7 +381,7 @@ export async function deliverOutboxItem(
       error: errText,
     })
     await syncRunStatusFromOutbox(db, item.run_id, finishedAt)
-    return 'FAILED'
+    return ambiguous ? 'UNKNOWN' : 'FAILED'
   } catch (error) {
     const finishedAt = Date.now()
     const errText = error instanceof Error ? error.message : String(error)
@@ -405,11 +421,12 @@ export async function deliverRunOutbox(
 ): Promise<RunDeliverySummary> {
   const items = await listOutboxForRun(db, runId)
   for (const item of items) {
-    if (item.status === 'DELIVERED' || item.status === 'UNKNOWN') continue
-    if (item.status === 'DELIVERING') continue
+    if (item.status === 'DELIVERED') continue
+    if (item.status === 'UNKNOWN' || item.status === 'DELIVERING') break
+    if (item.next_retry_at === null || item.next_retry_at > Date.now()) break
     const outcome = await deliverOutboxItem(db, item, sender, workerId, logger)
     // Stop sending later parts immediately if an earlier part failed/unknown
-    if (outcome === 'FAILED' || outcome === 'UNKNOWN') break
+    if (outcome !== 'DELIVERED') break
   }
   return summarizeRunDelivery(db, runId)
 }
@@ -430,7 +447,7 @@ export async function requeueRunDelivery(
   let blockedUnknown = 0
 
   for (const item of items) {
-    if (item.status === 'DELIVERED') continue
+    if (item.status === 'DELIVERED' || item.status === 'DELIVERING') continue
     if (item.status === 'UNKNOWN' && !options?.allowUnknown) {
       blockedUnknown += 1
       continue
@@ -443,10 +460,11 @@ export async function requeueRunDelivery(
            lease_owner = NULL,
            lease_expires_at = NULL,
            updated_at = ?
-       WHERE idempotency_key = ? AND status != 'DELIVERED'`,
+       WHERE idempotency_key = ? AND status = ?`,
       now,
       now,
       item.idempotency_key,
+      item.status,
     )
     requeued += res.changes
   }

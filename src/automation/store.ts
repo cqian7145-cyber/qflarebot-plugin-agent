@@ -21,7 +21,7 @@ import type {
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback
   try {
-    return JSON.parse(raw) as T
+    return (JSON.parse(raw) ?? fallback) as T
   } catch {
     return fallback
   }
@@ -29,7 +29,7 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
 
 export function isStructuredDeliveryTask(row: ScheduleRow): boolean {
   const delivery = safeJsonParse<Partial<TaskDeliveryConfig>>(row.delivery_json, {})
-  return Boolean(delivery.enabled && delivery.targetId)
+  return Boolean(delivery.targetId)
 }
 
 export function toScheduledTaskRecord(row: ScheduleRow): ScheduledTaskRecord {
@@ -267,12 +267,14 @@ export async function updateStructuredTask(
   }
 
   let dueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt
-  if (patch.cronExpr !== undefined && cronExpr && patch.dueAt === undefined) {
+  if ((patch.cronExpr !== undefined || patch.timezone !== undefined || (patch.enabled === true && !existing.enabled)) && cronExpr && patch.dueAt === undefined) {
     const next = nextCronRunAt(cronExpr, Date.now(), timezone)
     if (next === null) throw new Error(`Cron 表达式在未来 4 年内没有可执行时间：${cronExpr}`)
     dueAt = next
   }
 
+  if (!Number.isFinite(dueAt)) throw new Error('必须提供有效的 dueAt')
+  if (patch.prompt !== undefined && !patch.prompt.trim()) throw new Error('任务 prompt 不能为空')
   const enabled = patch.enabled !== undefined ? patch.enabled : existing.enabled
   const status =
     existing.status === 'cancelled'
@@ -296,7 +298,7 @@ export async function updateStructuredTask(
     cronExpr,
     timezone,
     dueAt,
-    patch.repeatSeconds !== undefined ? patch.repeatSeconds : existing.repeatSeconds,
+    cronExpr ? null : (patch.repeatSeconds !== undefined ? patch.repeatSeconds : existing.repeatSeconds),
     patch.model !== undefined ? (patch.model?.trim() || null) : existing.model,
     JSON.stringify(patch.allowedTools ?? existing.allowedTools),
     JSON.stringify(patch.skills ?? existing.skills),

@@ -72,7 +72,8 @@ import { SkillRegistry } from './skills/index.js'
 import { createMemoryEngineFromContext } from './memory/engine.js'
 import { MCPConfigStore } from './mcp/config-store.js'
 import { handleAdminShortcut } from './admin-shortcut.js'
-import { isStructuredDeliveryTask } from './automation/store.js'
+import { getTaskById, isStructuredDeliveryTask } from './automation/store.js'
+import { verifyTaskAuthority } from './automation/authority.js'
 import { createQqOutboxSender, runStructuredScheduleRow } from './automation/executor.js'
 import {
   deliverOutboxItem,
@@ -651,9 +652,19 @@ export default definePlugin<AgentConfig>({
         const startedAt = Date.now()
         const cfg = await resolveConfig(ctx)
 
+        // Scheduled deliveries are time-sensitive; run them before optional artifact jobs.
+        if (cfg.enable_schedule) {
+          try {
+            await fireDueSchedules(ctx, startedAt, cfg)
+          } catch (error) {
+            ctx.logger.warn('定时任务扫描失败', { error: String(error) })
+          }
+          await processDeliveryOutbox(ctx, startedAt)
+        }
+
         // Durable Artifact Job lease recovery: every minute, return abandoned worker leases
         // to the queue (or fail them when the retry budget is exhausted).
-        if (cfg.enable_artifacts) {
+        if (cfg.enable_artifacts && Date.now() + 5_000 < startedAt + CRON_BUDGET_MS) {
           try {
             const recovered = await recoverExpiredArtifactJobs(ctx.db, Date.now(), 25)
             if (recovered > 0) ctx.logger.warn('恢复过期的 Artifact Jobs', { recovered })
@@ -662,7 +673,7 @@ export default definePlugin<AgentConfig>({
             const r2Ready = await hasR2(ctx)
             const engine = await ensureArtifactEngineReady(ctx, r2Ready, ctx.logger)
             const workerId = `cron:${ctx.botId}:artifact`
-            for (let index = 0; index < 2; index += 1) {
+            for (let index = 0; index < 2 && Date.now() + 5_000 < startedAt + CRON_BUDGET_MS; index += 1) {
               const processed = await runOneArtifactJob({
                 db: ctx.db,
                 workerId,
@@ -731,6 +742,7 @@ export default definePlugin<AgentConfig>({
             if (staleDeliveries > 0) ctx.logger.warn('恢复结果未知的过期文件交付任务（可能重复发送）', { staleDeliveries })
             const dueDeliveries = await listDueArtifactDeliveries(ctx.db, Date.now(), 5)
             for (const deliveryJob of dueDeliveries) {
+              if (Date.now() + 5_000 >= startedAt + CRON_BUDGET_MS) break
               if (!deliveryJob.artifact_id) continue
               const deliveryWorkerId = `cron-delivery:${crypto.randomUUID()}`
               const claimed = await claimArtifactDelivery(ctx.db, deliveryJob.id, deliveryWorkerId, Date.now(), 90_000)
@@ -778,12 +790,6 @@ export default definePlugin<AgentConfig>({
           }
         }
 
-        const hasDueSchedule = cfg.enable_schedule
-          ? (await listDueSchedules(ctx.db, Date.now(), 1)).length > 0
-          : false
-
-        if (hasDueSchedule) await fireDueSchedules(ctx, startedAt, cfg)
-        if (cfg.enable_schedule) await processDeliveryOutbox(ctx, startedAt)
 
         const now = Date.now()
         // 节流决策只做一次，然后**显式传下去**：
@@ -1200,64 +1206,68 @@ async function fireDueSchedules(
 ): Promise<void> {
   if (!config.enable_schedule) return
 
-  const llm = tryLLM(ctx)
-  if (!llm) return
   const due = await listDueSchedules(ctx.db, Date.now(), 3)
   if (due.length === 0) return
-  // 给恢复扫描留出至少一次模型调用的预算，避免到期提醒持续饿死旧任务。
-  const deadline = startedAt + 25_000
+  const llm = tryLLM(ctx)
+  if (!llm) return
+  // Give research-heavy jobs more wall time, while reserving time for outbox/recovery.
+  const deadline = startedAt + 40_000
 
   for (const schedule of due) {
-    if (Date.now() >= deadline) {
+    if (Date.now() + 5_000 >= deadline) {
       ctx.logger.warn('cron 超出预算，剩余定时任务留待下一轮', { scheduleId: schedule.id })
       return
     }
 
-    // V2.0 结构化定时投递任务：执行与交付解耦，由后端 Outbox 确定性投递
-    if (isStructuredDeliveryTask(schedule)) {
-      await runStructuredScheduleRow({
-        ctx,
-        config,
-        llm,
-        row: schedule,
-        deadline,
-      })
-      continue
-    }
+    try {
+      // V2.0 结构化定时投递任务：执行与交付解耦，由后端 Outbox 确定性投递
+      if (isStructuredDeliveryTask(schedule)) {
+        await runStructuredScheduleRow({
+          ctx,
+          config,
+          llm,
+          row: schedule,
+          deadline,
+        })
+        continue
+      }
 
-    const message: InboundMessage = {
-      conversation: schedule.conversation,
-      // 旧版简单提醒继续走 DO 队列，但权限受 default-policy 中的安全基线约束（不再提升为通用 Owner）
-      userId: 'scheduler',
-      userName: '',
-      text: schedule.prompt,
-      displayText: schedule.prompt,
-      attachments: [],
-      scene: schedule.scene,
-      targetId: schedule.target_id,
-      receivedAt: Date.now(),
-    }
+      const message: InboundMessage = {
+        conversation: schedule.conversation,
+        // 旧版简单提醒继续走 DO 队列，但权限受 default-policy 中的安全基线约束（不再提升为通用 Owner）
+        userId: 'scheduler',
+        userName: '',
+        text: schedule.prompt,
+        displayText: schedule.prompt,
+        attachments: [],
+        scene: schedule.scene,
+        targetId: schedule.target_id,
+        receivedAt: Date.now(),
+      }
 
-    const stub = agentStub(ctx, schedule.conversation)
-    await trackRecovery(ctx.db, schedule.conversation)
-    // 先入队：入队失败会抛，那就不推进，交给下一轮
-    const claimed = await stub.submit(message)
-    await advanceSchedule(ctx.db, schedule, Date.now())
+      const stub = agentStub(ctx, schedule.conversation)
+      await trackRecovery(ctx.db, schedule.conversation)
+      // 先入队：入队失败会抛，那就不推进，交给下一轮
+      const claimed = await stub.submit(message)
+      await advanceSchedule(ctx.db, schedule, Date.now())
 
-    // 抢到执行权就当场跑（用户希望提醒准时到），没抢到就交给 DO 的队列，
-    // 由 release() 链或每分钟的恢复扫描兜底。
-    if (claimed.acquired && claimed.runId && claimed.message) {
-      await runUntilQueueEmpty(
-        {
-          ctx, logger: ctx.logger, config, llm, agent: stub, leaseId: claimed.leaseId,
-          reply: makeApiReply(ctx, claimed.message, config.reply_mention),
-        },
-        claimed.runId,
-        claimed.message,
-        deadline,
-      )
-    } else {
-      ctx.logger.info('定时任务已入队，等队列执行', { scheduleId: schedule.id })
+      // 抢到执行权就当场跑（用户希望提醒准时到），没抢到就交给 DO 的队列，
+      // 由 release() 链或每分钟的恢复扫描兜底。
+      if (claimed.acquired && claimed.runId && claimed.message) {
+        await runUntilQueueEmpty(
+          {
+            ctx, logger: ctx.logger, config, llm, agent: stub, leaseId: claimed.leaseId,
+            reply: makeApiReply(ctx, claimed.message, config.reply_mention),
+          },
+          claimed.runId,
+          claimed.message,
+          deadline,
+        )
+      } else {
+        ctx.logger.info('定时任务已入队，等队列执行', { scheduleId: schedule.id })
+      }
+    } catch (error) {
+      ctx.logger.warn('单个定时任务执行失败，继续处理后续任务', { scheduleId: schedule.id, error: String(error) })
     }
   }
 }
@@ -1268,20 +1278,24 @@ async function processDeliveryOutbox(
   startedAt: number,
 ): Promise<void> {
   if (!ctx.db || typeof ctx.db.all !== 'function') return
-  const deadline = startedAt + 40_000
+  const deadline = startedAt + 48_000
   try {
-    const stale = await recoverStaleOutboxLeases(ctx.db, Date.now(), 25).catch(() => 0)
+    const stale = await recoverStaleOutboxLeases(ctx.db, Date.now(), 25)
     if (stale > 0) ctx.logger.warn('定时任务 Outbox 租约过期，已标记为 UNKNOWN 等待核验', { stale })
-    const due = await listDueOutboxItems(ctx.db, Date.now(), 10).catch(() => [])
+    const due = await listDueOutboxItems(ctx.db, Date.now(), 10)
     const validDue = due.filter((item) => Boolean(item?.idempotency_key && item?.run_id))
     if (!validDue.length) return
     const sender = createQqOutboxSender(ctx)
     for (const item of validDue) {
       if (Date.now() + 2_000 >= deadline) return
-      await deliverOutboxItem(ctx.db, item, sender, `cron-outbox:${Date.now()}`, ctx.logger)
+      const task = await getTaskById(ctx.db, item.task_id)
+      const authorized = task && task.status !== 'paused' && task.status !== 'cancelled' && task.delivery?.enabled &&
+        task.delivery.scene === item.scene && task.delivery.targetId === item.target_id &&
+        verifyTaskAuthority({ task, trustedConfig: ctx.config, botAdmins: ctx.botAdmins ?? [] }).allowed
+      await deliverOutboxItem(ctx.db, item, authorized ? sender : async () => ({ ok: false, retryable: false, error: '任务已暂停、取消、变更投递目标或授权失效' }), `cron-outbox:${crypto.randomUUID()}`, ctx.logger)
     }
   } catch (error) {
-    ctx.logger.debug('定时任务 Outbox 处理跳过', { error: String(error) })
+    ctx.logger.warn('定时任务 Outbox 处理失败', { error: String(error) })
   }
 }
 

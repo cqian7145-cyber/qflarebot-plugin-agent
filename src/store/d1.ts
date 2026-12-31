@@ -75,7 +75,7 @@ export async function listDueSchedules(
 ): Promise<ScheduleRow[]> {
   return db.all<ScheduleRow>(
     `SELECT * FROM {schedules}
-     WHERE status = 'active' AND due_at <= ?
+     WHERE status = 'active' AND enabled != 0 AND due_at <= ?
      ORDER BY due_at ASC
      LIMIT ?`,
     now,
@@ -226,19 +226,21 @@ export async function advanceSchedule(
   if (nextDue !== null) {
     await db.run(
       `UPDATE {schedules} SET due_at = ?, last_run_at = ?
-       WHERE id = ? AND status = 'active'`,
+       WHERE id = ? AND status = 'active' AND due_at = ?`,
       nextDue,
       ranAt,
       row.id,
+      row.due_at,
     )
     return
   }
 
   await db.run(
     `UPDATE {schedules} SET status = 'done', last_run_at = ?
-     WHERE id = ? AND status = 'active'`,
+     WHERE id = ? AND status = 'active' AND due_at = ?`,
     ranAt,
     row.id,
+    row.due_at,
   )
 }
 

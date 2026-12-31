@@ -40,6 +40,7 @@ export interface TaskExecuteResult {
   runId: string
   skippedDuplicate?: boolean
   status:
+    | 'RUNNING'
     | 'GENERATED'
     | 'GENERATION_FAILED'
     | 'DELIVERED'
@@ -78,7 +79,7 @@ export async function executeStructuredTask(input: {
   llm: LLMService
   task: ScheduledTaskRecord
   scheduledAt: number
-  /** If true, advances `{schedules}.due_at` after claiming the run. False for manual "trigger now". */
+  /** If true, advances `{schedules}.due_at` after a durable terminal result or outbox enqueue. False for manual "trigger now". */
   advance?: boolean
   scheduleRow?: ScheduleRow
   sender?: OutboxSender
@@ -91,28 +92,60 @@ export async function executeStructuredTask(input: {
   const logger = input.logger ?? ctx.logger
   const sender = input.sender ?? createQqOutboxSender(ctx)
 
-  // 1. Unique run claim by (taskId, scheduledAt)
+  // INSERT alone does not claim QUEUED execution: competing cron ticks may read the
+  // same queued row. Only the winner of the atomic status transition generates.
   const claimed = await claimScheduleRun(ctx.db, task.id, scheduledAt)
-  if (!claimed.created && claimed.run.status !== 'QUEUED') {
-    return {
-      runId: claimed.run.id,
-      skippedDuplicate: true,
-      status: claimed.run.status === 'DELIVERED'
-        ? 'DELIVERED'
-        : claimed.run.status === 'AUTH_DENIED'
-          ? 'AUTH_DENIED'
-          : claimed.run.status === 'DELIVERY_UNKNOWN'
-            ? 'DELIVERY_UNKNOWN'
-            : claimed.run.status === 'DELIVERY_FAILED'
-              ? 'DELIVERY_FAILED'
-              : 'GENERATED',
+  const runId = claimed.run.id
+  const startedAt = Date.now()
+  const claim = await ctx.db.run(
+    `UPDATE {schedule_runs} SET status = 'RUNNING', started_at = ?, updated_at = ?
+     WHERE id = ? AND status = 'QUEUED'`,
+    startedAt, startedAt, runId,
+  )
+  const advance = async () => {
+    if (input.advance && input.scheduleRow) {
+      await advanceSchedule(ctx.db, input.scheduleRow, Date.now())
     }
   }
-  const runId = claimed.run.id
-
-  // Advance schedule immediately once the run is durably claimed
-  if (input.advance && input.scheduleRow) {
-    await advanceSchedule(ctx.db, input.scheduleRow, Date.now())
+  if (claim.changes === 0) {
+    // A completed run whose schedule advancement failed must not block the next
+    // occurrence. A crashed RUNNING invocation is recorded as failed, not blindly
+    // regenerated (the agent may have performed tool side effects).
+    const current = await ctx.db.first<import('./types.js').ScheduleRunRow>(
+      `SELECT * FROM {schedule_runs} WHERE id = ?`, runId,
+    )
+    const status = current?.status ?? claimed.run.status
+    if (status === 'RUNNING' && current && current.updated_at < startedAt - 120_000) {
+      const expired = await ctx.db.run(
+        `UPDATE {schedule_runs} SET status = 'GENERATION_FAILED', error_message = ?, updated_at = ?
+         WHERE id = ? AND status = 'RUNNING' AND updated_at = ?`,
+        '上次执行中断或超时，未自动重跑以防重复工具副作用', startedAt, runId, current.updated_at,
+      )
+      if (expired.changes > 0) {
+        await ctx.db.run(
+          `UPDATE {schedules} SET consecutive_failures = consecutive_failures + 1, last_error = ?, updated_at = ? WHERE id = ?`,
+          '上次定时执行中断或超时', startedAt, task.id,
+        )
+        await advance()
+        return { runId, skippedDuplicate: true, status: 'GENERATION_FAILED', error: '上次执行中断或超时' }
+      }
+    } else if (status !== 'RUNNING' && status !== 'QUEUED') {
+      // GENERATED can still be between persistence and outbox enqueue; give the
+      // live invocation time to finish, then expose it for manual recovery.
+      if (status !== 'GENERATED') await advance()
+      else if (current && current.updated_at < startedAt - 120_000) {
+        const auth = verifyTaskAuthority({ task, trustedConfig: ctx.config, botAdmins: ctx.botAdmins ?? [] })
+        // Restore a missing/partial outbox from persisted content, never rerun the model.
+        // Scope is bound to the original generation, so an edited destination cannot receive it.
+        const originalScope = (() => { try { return JSON.parse(current.authority_check_json ?? '{}').targetScope } catch { return null } })()
+        if (auth.allowed && originalScope === auth.targetScope && task.delivery?.enabled && current.generated_content) {
+          await enqueueDeliveryParts(ctx.db, { runId, taskId: task.id, scene: task.delivery.scene, targetId: task.delivery.targetId, format: task.delivery.format, content: current.generated_content, maxAttempts: task.delivery.retryLimit })
+        }
+        await advance()
+      }
+      return { runId, skippedDuplicate: true, status }
+    }
+    return { runId, skippedDuplicate: true, status: 'RUNNING' }
   }
 
   // 2. Re-verify authority at execution time (against trusted ctx.config + botAdmins!)
@@ -131,6 +164,7 @@ export async function executeStructuredTask(input: {
     if (authCheck.requiresDeliveryPause) {
       await setTaskEnabled(ctx.db, task.id, false, authCheck.reason).catch(() => undefined)
     }
+    if (!authCheck.requiresDeliveryPause) await advance()
     await recordControlAudit(ctx.db, {
       actorId: 'scheduler',
       actorRole: 'SCHEDULER',
@@ -157,7 +191,6 @@ export async function executeStructuredTask(input: {
   }
 
   // 3. Mark RUNNING and generate content (model ONLY handles research/generation)
-  const startedAt = Date.now()
   await updateScheduleRun(ctx.db, runId, {
     status: 'RUNNING',
     authorityCheck: authCheck,
@@ -222,7 +255,7 @@ export async function executeStructuredTask(input: {
         maxModelSteps: Math.min(config.max_model_steps, 8),
         maxToolCalls: Math.min(config.max_tool_calls, 10),
         requestTimeoutMs: Math.min(config.request_timeout_ms, task.timeoutMs),
-        deadline: input.deadline ?? startedAt + task.timeoutMs,
+        deadline: Math.min(input.deadline ?? Infinity, startedAt + task.timeoutMs),
         toolContext: {
           db: ctx.db,
           logger,
@@ -276,6 +309,7 @@ export async function executeStructuredTask(input: {
       now,
       task.id,
     ).catch(() => undefined)
+    await advance()
     logger.warn('定时任务内容生成失败', { taskId: task.id, runId, error: errText })
     return { runId, status: 'GENERATION_FAILED', error: errText }
   }
@@ -297,6 +331,11 @@ export async function executeStructuredTask(input: {
 
   // If delivery is explicitly disabled, stop at GENERATED
   if (!task.delivery?.enabled || !task.delivery.targetId) {
+    await ctx.db.run(
+      `UPDATE {schedules} SET consecutive_failures = 0, last_error = NULL, updated_at = ? WHERE id = ?`,
+      generatedAt, task.id,
+    ).catch(() => undefined)
+    await advance()
     return { runId, status: 'GENERATED', content }
   }
 
@@ -311,6 +350,8 @@ export async function executeStructuredTask(input: {
     maxAttempts: task.delivery.retryLimit,
   })
 
+  // Advance only after generated content and the complete outbox are durable.
+  await advance()
   const delivery = await deliverRunOutbox(
     ctx.db,
     runId,
