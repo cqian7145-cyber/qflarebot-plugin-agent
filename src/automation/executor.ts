@@ -15,7 +15,8 @@ import type { AgentConfig } from '../config/index.js'
 import type { LLMService } from '../llm/contract.js'
 import type { ScheduleRow } from '../store/d1.js'
 import { advanceSchedule } from '../store/d1.js'
-import { runAgentLoop } from '../agent/loop.js'
+import { LoopYieldError, runAgentLoop, type LoopCheckpoint } from '../agent/loop.js'
+import { LLMCallError } from '../llm/client.js'
 import { buildMessages } from '../agent/context.js'
 import { buildRegistry, dayKey, hasR2 } from '../agent/run.js'
 import { getToolSettings, bumpDailyStats } from '../store/d1.js'
@@ -34,12 +35,18 @@ import {
   toScheduledTaskRecord,
   updateScheduleRun,
 } from './store.js'
-import type { ScheduledTaskRecord } from './types.js'
+import type { ScheduledTaskRecord, ScheduleRunRow } from './types.js'
+
+const MAX_SCHEDULE_RESUMES = 6
+const STALE_RUN_MS = 120_000
+interface SavedScheduleCheckpoint { scope: string; prompt: string; state: LoopCheckpoint }
+
 
 export interface TaskExecuteResult {
   runId: string
   skippedDuplicate?: boolean
   status:
+    | 'QUEUED'
     | 'RUNNING'
     | 'GENERATED'
     | 'GENERATION_FAILED'
@@ -97,11 +104,17 @@ export async function executeStructuredTask(input: {
   const claimed = await claimScheduleRun(ctx.db, task.id, scheduledAt)
   const runId = claimed.run.id
   const startedAt = Date.now()
+  // A stale worker can be recovered only from a persisted checkpoint. The
+  // loop itself refuses an unknown in-flight write, so it cannot repeat it.
   const claim = await ctx.db.run(
-    `UPDATE {schedule_runs} SET status = 'RUNNING', started_at = ?, updated_at = ?
-     WHERE id = ? AND status = 'QUEUED'`,
-    startedAt, startedAt, runId,
+    `UPDATE {schedule_runs} SET status = 'RUNNING', started_at = COALESCE(started_at, ?), updated_at = ?, resume_count = resume_count + CASE WHEN status = 'RUNNING' THEN 1 ELSE 0 END
+     WHERE id = ? AND (status = 'QUEUED' OR
+       (status = 'RUNNING' AND updated_at < ? AND checkpoint_json IS NOT NULL AND resume_count < ?))`,
+    startedAt, startedAt, runId, startedAt - STALE_RUN_MS, MAX_SCHEDULE_RESUMES,
   )
+  const activeRun = claim.changes > 0 ? await ctx.db.first<ScheduleRunRow>(
+    `SELECT * FROM {schedule_runs} WHERE id = ?`, runId,
+  ) : null
   const advance = async () => {
     if (input.advance && input.scheduleRow) {
       await advanceSchedule(ctx.db, input.scheduleRow, Date.now())
@@ -115,9 +128,9 @@ export async function executeStructuredTask(input: {
       `SELECT * FROM {schedule_runs} WHERE id = ?`, runId,
     )
     const status = current?.status ?? claimed.run.status
-    if (status === 'RUNNING' && current && current.updated_at < startedAt - 120_000) {
+    if (status === 'RUNNING' && current && current.updated_at < startedAt - STALE_RUN_MS) {
       const expired = await ctx.db.run(
-        `UPDATE {schedule_runs} SET status = 'GENERATION_FAILED', error_message = ?, updated_at = ?
+        `UPDATE {schedule_runs} SET status = 'GENERATION_FAILED', error_message = ?, checkpoint_json = NULL, updated_at = ?
          WHERE id = ? AND status = 'RUNNING' AND updated_at = ?`,
         '上次执行中断或超时，未自动重跑以防重复工具副作用', startedAt, runId, current.updated_at,
       )
@@ -161,6 +174,7 @@ export async function executeStructuredTask(input: {
       errorMessage: authCheck.reason ?? '任务授权校验未通过',
       authorityCheck: authCheck,
     })
+    await ctx.db.run(`UPDATE {schedule_runs} SET checkpoint_json = NULL WHERE id = ?`, runId)
     if (authCheck.requiresDeliveryPause) {
       await setTaskEnabled(ctx.db, task.id, false, authCheck.reason).catch(() => undefined)
     }
@@ -198,6 +212,7 @@ export async function executeStructuredTask(input: {
   })
 
   let content: string
+  let checkpointPersisted = Boolean(activeRun?.checkpoint_json)
   try {
     if (input.generateContent) {
       content = (await input.generateContent(task)).trim()
@@ -246,7 +261,22 @@ export async function executeStructuredTask(input: {
         },
       )
 
+      const saved: SavedScheduleCheckpoint | null = activeRun?.checkpoint_json ? JSON.parse(activeRun.checkpoint_json) : null
+      if (saved && (saved.scope !== authCheck.targetScope || saved.prompt !== task.prompt)) {
+        throw new Error('任务提示词或目标在执行期间发生变化，已停止旧任务接续')
+      }
       const loopResult = await runAgentLoop({
+        ...(saved ? { checkpoint: saved.state } : {}),
+        onCheckpoint: async (state) => {
+          const checkpoint = JSON.stringify({ scope: authCheck.targetScope, prompt: task.prompt, state })
+          if (new TextEncoder().encode(checkpoint).length > 750_000) throw new Error('定时任务检查点超过安全大小，请缩短任务')
+          const stored = await ctx.db.run(
+            `UPDATE {schedule_runs} SET checkpoint_json = ?, updated_at = ? WHERE id = ? AND status = 'RUNNING'`,
+            checkpoint, Date.now(), runId,
+          )
+          if (stored.changes !== 1) throw new Error('定时任务运行权已变更')
+          checkpointPersisted = true
+        },
         llm,
         registry,
         logger,
@@ -254,7 +284,7 @@ export async function executeStructuredTask(input: {
         messages,
         maxModelSteps: Math.min(config.max_model_steps, 8),
         maxToolCalls: Math.min(config.max_tool_calls, 10),
-        requestTimeoutMs: Math.min(config.request_timeout_ms, task.timeoutMs),
+        requestTimeoutMs: Math.min(task.timeoutMs, Math.max(config.request_timeout_ms, 40_000)),
         deadline: Math.min(input.deadline ?? Infinity, startedAt + task.timeoutMs),
         toolContext: {
           db: ctx.db,
@@ -295,6 +325,18 @@ export async function executeStructuredTask(input: {
   } catch (error) {
     const errText = error instanceof Error ? error.message : String(error)
     const now = Date.now()
+    const canResume = checkpointPersisted && (error instanceof LoopYieldError || (error instanceof LLMCallError && error.retryable))
+    if (canResume && (activeRun?.resume_count ?? 0) < MAX_SCHEDULE_RESUMES) {
+      const queued = await ctx.db.run(
+        `UPDATE {schedule_runs} SET status = 'QUEUED', resume_count = resume_count + 1, error_message = ?, updated_at = ?
+         WHERE id = ? AND status = 'RUNNING' AND resume_count < ?`,
+        errText.slice(0, 500), now, runId, MAX_SCHEDULE_RESUMES,
+      )
+      if (queued.changes > 0) {
+        logger.info('定时任务已保存检查点，下一次 Cron 接续', { taskId: task.id, runId })
+        return { runId, status: 'QUEUED', error: errText }
+      }
+    }
     await updateScheduleRun(ctx.db, runId, {
       status: 'GENERATION_FAILED',
       errorMessage: errText.slice(0, 500),
@@ -309,6 +351,7 @@ export async function executeStructuredTask(input: {
       now,
       task.id,
     ).catch(() => undefined)
+    await ctx.db.run(`UPDATE {schedule_runs} SET checkpoint_json = NULL WHERE id = ?`, runId)
     await advance()
     logger.warn('定时任务内容生成失败', { taskId: task.id, runId, error: errText })
     return { runId, status: 'GENERATION_FAILED', error: errText }
@@ -322,6 +365,7 @@ export async function executeStructuredTask(input: {
     errorMessage: null,
     generatedAt,
   })
+  await ctx.db.run(`UPDATE {schedule_runs} SET checkpoint_json = NULL WHERE id = ?`, runId)
   await ctx.db.run(
     `UPDATE {schedules} SET last_success_at = ?, updated_at = ? WHERE id = ?`,
     generatedAt,
@@ -352,6 +396,11 @@ export async function executeStructuredTask(input: {
 
   // Advance only after generated content and the complete outbox are durable.
   await advance()
+  // Cron invocation has a separate outbox phase; do not spend the remaining
+  // generation budget on an unbounded series of QQ sends.
+  if (input.deadline !== undefined && Date.now() + 8_000 >= input.deadline) {
+    return { runId, status: 'GENERATED', content }
+  }
   const delivery = await deliverRunOutbox(
     ctx.db,
     runId,

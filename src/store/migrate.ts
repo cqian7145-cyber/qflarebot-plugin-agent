@@ -90,6 +90,9 @@ export const COLUMN_MIGRATIONS: readonly ColumnMigration[] = [
   { table: 'schedules', column: 'consecutive_failures', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'schedules', column: 'last_error', definition: 'TEXT' },
   { table: 'schedules', column: 'updated_at', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // Durable scheduled generation checkpoints (existing production D1 databases).
+  { table: 'schedule_runs', column: 'checkpoint_json', definition: 'TEXT' },
+  { table: 'schedule_runs', column: 'resume_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
   // V2.0：系统提示词版本说明与幂等键（SQLite ALTER TABLE 不支持 UNIQUE 约束，新库建表时带 UNIQUE）
   { table: 'admin_prompt_versions', column: 'reason', definition: `TEXT NOT NULL DEFAULT ''` },
   { table: 'admin_prompt_versions', column: 'idempotency_key', definition: 'TEXT' },

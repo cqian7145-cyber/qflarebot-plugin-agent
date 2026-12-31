@@ -129,8 +129,11 @@ function mockCtx(
       async all(sql: string, ...params: unknown[]) {
         calls.dbAll += 1
         if (sql.includes('{recovery}')) return store.db.all(sql, ...params)
-        if (sql.includes('{schedules}')) calls.scheduleQueries++
-        return options.dueSchedules ?? []
+        if (sql.includes('{schedules}')) {
+          calls.scheduleQueries++
+          return options.dueSchedules ?? []
+        }
+        return store.db.all(sql, ...params)
       },
       async run(sql: string, ...params: unknown[]) {
         calls.dbRun.push(sql)

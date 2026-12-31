@@ -660,6 +660,8 @@ export const SCHEMA_STATEMENTS = [
      idempotency_key TEXT NOT NULL UNIQUE,
      status TEXT NOT NULL,
      generated_content TEXT,
+     checkpoint_json TEXT,
+     resume_count INTEGER NOT NULL DEFAULT 0,
      error_message TEXT,
      delivery_attempts INTEGER NOT NULL DEFAULT 0,
      last_message_id TEXT,

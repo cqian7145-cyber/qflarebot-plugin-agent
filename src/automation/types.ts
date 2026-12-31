@@ -81,6 +81,8 @@ export interface ScheduleRunRow {
   idempotency_key: string
   status: TaskRunStatus
   generated_content: string | null
+  checkpoint_json?: string | null
+  resume_count?: number
   error_message: string | null
   delivery_attempts: number
   last_message_id: string | null

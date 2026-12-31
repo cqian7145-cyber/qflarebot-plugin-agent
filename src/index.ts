@@ -74,7 +74,7 @@ import { MCPConfigStore } from './mcp/config-store.js'
 import { handleAdminShortcut } from './admin-shortcut.js'
 import { getTaskById, isStructuredDeliveryTask } from './automation/store.js'
 import { verifyTaskAuthority } from './automation/authority.js'
-import { createQqOutboxSender, runStructuredScheduleRow } from './automation/executor.js'
+import { createQqOutboxSender, executeStructuredTask, runStructuredScheduleRow } from './automation/executor.js'
 import {
   deliverOutboxItem,
   listDueOutboxItems,
@@ -1207,14 +1207,43 @@ async function fireDueSchedules(
   if (!config.enable_schedule) return
 
   const due = await listDueSchedules(ctx.db, Date.now(), 3)
-  if (due.length === 0) return
+  // Resume manual and automatic structured runs independently of the next due
+  // timestamp. This also avoids waiting an entire day to resume manual runs.
+  const resumed = await ctx.db.all<{ task_id: string; scheduled_at: number }>(
+    `SELECT task_id, scheduled_at FROM {schedule_runs}
+     WHERE status = 'QUEUED' OR (status = 'RUNNING' AND updated_at < ?)
+     ORDER BY updated_at ASC LIMIT 3`, Date.now() - 120_000,
+  )
+  if (due.length === 0 && resumed.length === 0) return
   const llm = tryLLM(ctx)
   if (!llm) return
   // Give research-heavy jobs more wall time, while reserving time for outbox/recovery.
-  const deadline = startedAt + 40_000
+  const deadline = startedAt + 47_000
+  const attempted = new Set<string>()
+  for (const run of resumed) {
+    if (Date.now() + 8_000 >= deadline) break
+    try {
+      const task = await getTaskById(ctx.db, run.task_id)
+      if (!task || !task.enabled) {
+        await ctx.db.run(
+          `UPDATE {schedule_runs} SET status = 'GENERATION_FAILED', error_message = ?, checkpoint_json = NULL, updated_at = ?
+           WHERE task_id = ? AND scheduled_at = ? AND (status = 'QUEUED' OR (status = 'RUNNING' AND updated_at < ?))`,
+          '任务已暂停、取消或删除，停止接续', Date.now(), run.task_id, run.scheduled_at, Date.now() - 120_000,
+        )
+        continue
+      }
+      const scheduleRow = due.find(row => row.id === run.task_id && row.due_at === run.scheduled_at)
+      attempted.add(`${run.task_id}:${run.scheduled_at}`)
+      await executeStructuredTask({ ctx, config, llm, task, scheduledAt: run.scheduled_at, deadline,
+        ...(scheduleRow ? { advance: true, scheduleRow } : {}) })
+    } catch (error) {
+      ctx.logger.warn('定时任务接续失败', { taskId: run.task_id, error: String(error) })
+    }
+  }
 
   for (const schedule of due) {
-    if (Date.now() + 5_000 >= deadline) {
+    if (attempted.has(`${schedule.id}:${schedule.due_at}`)) continue
+    if (Date.now() + 8_000 >= deadline) {
       ctx.logger.warn('cron 超出预算，剩余定时任务留待下一轮', { scheduleId: schedule.id })
       return
     }
@@ -1278,7 +1307,7 @@ async function processDeliveryOutbox(
   startedAt: number,
 ): Promise<void> {
   if (!ctx.db || typeof ctx.db.all !== 'function') return
-  const deadline = startedAt + 48_000
+  const deadline = startedAt + 53_000
   try {
     const stale = await recoverStaleOutboxLeases(ctx.db, Date.now(), 25)
     if (stale > 0) ctx.logger.warn('定时任务 Outbox 租约过期，已标记为 UNKNOWN 等待核验', { stale })

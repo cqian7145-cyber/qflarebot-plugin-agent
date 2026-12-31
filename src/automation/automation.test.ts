@@ -345,3 +345,33 @@ describe('Scheduler reliability regressions', () => {
     expect(due.map((item) => item.part_index)).toEqual([0])
   })
 })
+
+describe('Durable generation checkpoint recovery', () => {
+  it('queues a retryable upstream failure and resumes the same run without losing the scheduled occurrence', async () => {
+    const { ctx } = makeCtx()
+    const owner = resolvePrincipal({ scene: 'c2c', userId: 'owner-1' }, ctx.config, ctx.botAdmins!)
+    const task = await createStructuredTask(ctx.db, {
+      conversation: 'group:g', scene: 'group', targetId: 'g',
+      prompt: '生成课程', dueAt: Date.now(), timeoutMs: 45_000, createdBy: 'owner-1',
+      authority: buildTaskAuthoritySnapshot(owner, 'group:g', { allowProactiveDelivery: true }),
+      delivery: { enabled: true, scene: 'group', targetId: 'g', format: 'text' },
+    })
+    const config = { ...ctx.config, enable_tools: false }
+    const chat = vi.fn().mockRejectedValueOnce(Object.assign(new Error('upstream timeout'), { code: 'timeout' }))
+      .mockResolvedValueOnce({ text: '恢复后的课程正文', alias: 'chat', provider: 'fake', model: 'fake', latency_ms: 1 })
+    const sender = vi.fn(async () => ({ ok: true, messageId: 'one' }))
+    const input = { ctx, config, llm: { chat } as never, task, scheduledAt: task.dueAt, sender }
+    const first = await executeStructuredTask(input)
+    expect(first.status).toBe('QUEUED')
+    const queued = (await listScheduleRuns(ctx.db, task.id))[0]!
+    expect(queued.checkpoint_json).toBeTruthy()
+    expect(queued.resume_count).toBe(1)
+    expect(sender).not.toHaveBeenCalled()
+    const resumed = await executeStructuredTask(input)
+    expect(resumed.runId).toBe(first.runId)
+    expect(resumed.status).toBe('DELIVERED')
+    expect(chat).toHaveBeenCalledTimes(2)
+    expect(sender).toHaveBeenCalledTimes(1)
+    expect((await listScheduleRuns(ctx.db, task.id))[0]?.checkpoint_json).toBeNull()
+  })
+})
