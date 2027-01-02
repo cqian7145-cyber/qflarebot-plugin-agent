@@ -87,6 +87,16 @@ describe('交互结构：页内标签而不是侧边导航', () => {
     expect(PAGE_HTML).toContain('id="deliverySummary"')
   })
 
+  it('文件引擎状态渲染不受工具列表空状态或搜索过滤影响', () => {
+    const start = PAGE_HTML.indexOf('function renderTools()')
+    const end = PAGE_HTML.indexOf('function renderDeliveryPanel()', start)
+    const renderTools = PAGE_HTML.slice(start, end)
+    expect(start).toBeGreaterThanOrEqual(0)
+    expect(renderTools.indexOf('renderDeliveryPanel()')).toBeGreaterThanOrEqual(0)
+    expect(renderTools.indexOf('renderDeliveryPanel()')).toBeLessThan(renderTools.indexOf('if (!all.length)'))
+    expect(renderTools.indexOf('renderDeliveryPanel()')).toBeLessThan(renderTools.indexOf('if (!list.length)'))
+  })
+
   it('标签记在地址里，刷新不跳回第一个', () => {
     expect(PAGE_HTML).toContain('location.hash')
     expect(PAGE_HTML).toContain('history.replaceState')
